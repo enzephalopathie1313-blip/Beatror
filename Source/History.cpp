@@ -3,7 +3,7 @@
 juce::String HistoryEntry::describe() const
 {
     juce::String s = juce::String (bars) + "b " + juce::String (juce::roundToInt (bpm)) + " "
-         + (params.drums == bf::DrumsMode::none ? juce::String ("--") : "k" + juce::String (kit).paddedLeft ('0', 2));
+         + (params.drums == bf::DrumsMode::none ? juce::String ("--") : (kit >= 1000 ? juce::String ("k*") : "k" + juce::String (kit).paddedLeft ('0', 2)));
     if (params.lab.isActive()) s << " *";
     return s;
 }

@@ -5,6 +5,7 @@
 #include "Engine/Types.h"
 #include "Engine/Export.h"
 #include "Engine/Taste.h"
+#include "Engine/UserKits.h"
 #include "History.h"
 #include <deque>
 #include <set>
@@ -117,6 +118,29 @@ public:
     void deleteEntry (const juce::String& entryId);       // delete = dislike
     void nope();                                          // dislike the current beat and make the next one
 
+    //==============================================================================
+    // the user's own drum kits (folders of one-shots, see Engine/UserKits.h)
+    const std::vector<bf::userkits::Info>& getUserKitInfos() const noexcept { return kitInfos; }
+    const bf::userkits::Info* getUserKitInfo (int id) const;
+    std::shared_ptr<const bf::CustomKit> getUserKit (int id) const;
+    int getKitsVersion() const noexcept { return kitsVersion; }      // bumped whenever the kit list changes
+    bool isKitTaskRunning() const noexcept { return kitTasks.load() > 0; }
+    juce::String getKitMessage() const { return kitMessage; }
+    int getEditedKit() const noexcept { return editedKit; }
+    void setEditedKit (int id) { editedKit = id; sendChangeMessage(); }
+
+    void rescanKits();
+    void createKit (const juce::String& name);
+    void importKitFolder (const juce::File& folder);
+    void addKitSounds (int kitId, int voice, const juce::Array<juce::File>& files);   // voice -1: sort each file
+    void clearKitVoice (int kitId, int voice);
+    void deleteKit (int kitId);
+    bool canSaveSampleKit() const;
+    void saveSampleKitAsKit();
+    /** Plays one sound of a kit voice (the next variation on every call) without touching the transport. */
+    void auditionKitVoice (int kitId, int voice);
+    void stopAudition();
+
     History history;
 
 private:
@@ -130,6 +154,9 @@ private:
     void feedback (const juce::String& entryId, const juce::String& kind, float amount, bf::Taste::Part = bf::Taste::Part::all);
     void noteLeavingCurrentBeat();
     void saveTaste();
+    /** Runs a kit change on the kit thread, then reloads the kits; selectKit: name of a kit to edit afterwards. */
+    void runKitTask (const juce::String& busyText, std::function<juce::String (juce::String& selectKit)> task);
+    void setUserKits (std::vector<bf::userkits::Info>, bf::CustomKitList, const juce::String& selectKit, const juce::String& message);
     static juce::File tasteFile();
 
     struct DownloadListener : juce::URL::DownloadTaskListener
@@ -156,6 +183,19 @@ private:
     DownloadListener downloadListener { *this };
     std::unique_ptr<juce::URL::DownloadTask> download;
     juce::File downloadTemp;
+
+    juce::ThreadPool kitPool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("BeatFlip kits") };
+    std::vector<bf::userkits::Info> kitInfos;
+    bf::CustomKitList userKits;
+    std::map<juce::String, std::pair<juce::String, std::shared_ptr<const bf::CustomKit>>> kitCache;   // kit thread only
+    std::atomic<int> kitTasks { 0 };
+    int kitsVersion = 0, editedKit = 0;
+    juce::String kitMessage;
+
+    std::shared_ptr<const juce::AudioBuffer<float>> audition;   // guarded by auditionLock
+    double auditionPos = 0, auditionRate = 44100.0;
+    juce::SpinLock auditionLock;
+    std::map<std::pair<int, int>, int> auditionNext;
 
     bf::Taste taste;
     std::map<juce::String, std::set<juce::String>> feedbackGiven;   // entry id -> kinds already counted

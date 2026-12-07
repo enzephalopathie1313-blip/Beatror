@@ -4,6 +4,7 @@
 #include "UI/Theme.h"
 #include "UI/WaveformView.h"
 #include "UI/HistoryPanel.h"
+#include "UI/KitEditor.h"
 
 /** Button that paints a vector icon. */
 class IconButton : public juce::Button
@@ -133,6 +134,8 @@ private:
     void diceLab();
     void zeroLab();
     void likeCurrent();
+    void rebuildKitBox();
+    void showKits (bool);
 
     BeatFlipProcessor& proc;
     theme::LookAndFeel lnf;
@@ -141,7 +144,7 @@ private:
     Logo logo;
     juce::TextButton modeBeat { "Beat" }, modeChops { "Chops" };
     LcdDisplay lcd;
-    juce::TextButton settingsBtn { "Settings" }, libraryBtn { "Library" };
+    juce::TextButton settingsBtn { "Settings" }, kitsBtn { "Kits" }, libraryBtn { "Library" };
     IconButton likeBtn { IconButton::Icon::heart }, nopeBtn { IconButton::Icon::cross };
 
     IconButton toStart { IconButton::Icon::toStart }, prevBtn { IconButton::Icon::prev },
@@ -174,6 +177,7 @@ private:
 
     HistoryPanel historyPanel;
     TastePanel tastePanel;
+    KitEditor kitEditor;
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> engineModule, labModule, outputModule;
@@ -182,6 +186,8 @@ private:
     int seenParamsVersion = -1;
     juce::uint32 rerenderAt = 0;
     int devTicks = -1;
+    int seenKitsVersion = -1;
+    static constexpr int manageKitsItem = 2000000;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatFlipEditor)
 };

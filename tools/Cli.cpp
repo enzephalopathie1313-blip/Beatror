@@ -8,6 +8,7 @@
 #include "Engine/DrumSynth.h"
 #include "Engine/Separator.h"
 #include "Engine/Taste.h"
+#include "Engine/UserKits.h"
 #include <iostream>
 #include <set>
 #include <iterator>
@@ -329,6 +330,59 @@ static int recallTest (const juce::File& in)
     return same == total ? 0 : 1;
 }
 
+/** Imports a folder of one-shots as a kit, reports how every file was sorted, then generates
+    beats with it (forced and in the automatic choice). */
+static int kitTest (const juce::File& folder, const juce::File& sample, const juce::File& outDir)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    for (auto& f : folder.findChildFiles (juce::File::findFiles, true))
+        if (userkits::isAudioFile (f))
+            std::cout << f.getFileName() << " -> by name " << userkits::voiceFolder (userkits::voiceFromName (f.getFileNameWithoutExtension()))
+                      << ", final " << userkits::voiceFolder (userkits::classifyFile (f, fm)) << "\n";
+    int imported = 0;
+    const auto kitDir = userkits::importFolder (folder, fm, imported);
+    std::cout << "imported " << imported << " sounds into " << kitDir.getFullPathName() << "\n";
+    if (! kitDir.isDirectory()) return 1;
+
+    CustomKitList kits;
+    int id = 0;
+    for (auto& info : userkits::scan())
+    {
+        auto k = userkits::load (info, fm);
+        std::cout << "kit '" << info.name << "' id " << info.id << ":";
+        for (int v = 0; v < userkits::numVoices; ++v) std::cout << " " << userkits::voiceFolder (v) << "=" << k->sounds[(size_t) v].size();
+        std::cout << "\n";
+        if (info.folder == kitDir) id = info.id;
+        kits.push_back (k);
+    }
+
+    juce::String error;
+    auto a = loadAndAnalyse (sample, fm, 44100.0, 70.0, {}, error);
+    if (a == nullptr) { std::cerr << error << "\n"; return 1; }
+    outDir.createDirectory();
+
+    GenParams p;
+    p.seed = 7; p.drumSeed = 11; p.kit = id;
+    auto r = generate (*a, p, {}, nullptr, &kits);
+    std::cout << "forced: kit " << r->kit << " (" << describeDecision ("kit", r->kit) << ")\n";
+    writeWav (outDir.getChildFile ("user_kit_beat.wav"), r->beat, r->sampleRate, 0, 0);
+
+    int chosen = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        GenParams q;
+        q.seed = (juce::uint32) i; q.drumSeed = (juce::uint32) (1000 + i);
+        if (generate (*a, q, {}, nullptr, &kits)->kit >= userkits::firstUserKitId) ++chosen;
+    }
+    std::cout << "automatic choice used a user kit in " << chosen << " of 60 beats\n";
+
+    // recall without the kit falls back to a synth kit instead of failing
+    auto r2 = generate (*a, r->params, {}, nullptr, nullptr);
+    std::cout << "recall without the kit: kit " << r2->kit << "\n";
+    return r->kit == id ? 0 : 1;
+}
+
 int main (int argc, char* argv[])
 {
     juce::StringArray args;
@@ -362,6 +416,11 @@ int main (int argc, char* argv[])
         return tasteSim (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),
                          args.size() > 2 ? args[2].getIntValue() : 80,
                          args.size() > 3 ? (float) args[3].getDoubleValue() : 0.6f);
+
+    if (args[0] == "kit-test" && args.size() >= 4)
+        return kitTest (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),
+                        juce::File::getCurrentWorkingDirectory().getChildFile (args[2]),
+                        juce::File::getCurrentWorkingDirectory().getChildFile (args[3]));
 
     std::cout << "usage:\n  BeatFlipCli make-test <out.wav> <bpm> <seconds> [offset]\n"
                  "  BeatFlipCli run <in> <outDir> [seed] [beat|chops] [kit] [bpm]\n";

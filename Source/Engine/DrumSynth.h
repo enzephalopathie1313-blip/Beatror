@@ -22,6 +22,10 @@ public:
         sample's own drum stem (voices it lacks fall back to kit 1). */
     DrumKit (int kitNumber, double sampleRate, const SampleKitSounds* fromSample = nullptr);
 
+    /** A user kit: its sounds, with every variation of a voice used in turn (round robin).
+        Voices the kit lacks come from synthesised kit 1. */
+    DrumKit (const CustomKit& custom, double sampleRate);
+
     static int numKits();
     static int sampleKitNumber() { return numKits() + 1; }
     static juce::String kitName (int kitNumber);
@@ -35,6 +39,7 @@ public:
 
 private:
     std::array<juce::AudioBuffer<float>, numDrumVoices> sounds;
+    std::array<std::vector<juce::AudioBuffer<float>>, numDrumVoices> variations;   // user kits
     float swing = 0.55f;
     float pan = 0.15f;
 };

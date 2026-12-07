@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BeatFlip VERSION 0.3.0 LANGUAGES C CXX)
+project(BeatFlip VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -80,7 +80,8 @@ set(BEATFLIP_ENGINE_SOURCES
     Source/Engine/Export.cpp
     Source/Engine/Separator.cpp
     Source/Engine/SampleKit.cpp
-    Source/Engine/Taste.cpp)
+    Source/Engine/Taste.cpp
+    Source/Engine/UserKits.cpp)
 
 target_sources(BeatFlip PRIVATE
     ${BEATFLIP_ENGINE_SOURCES}
@@ -89,6 +90,7 @@ target_sources(BeatFlip PRIVATE
     Source/PluginEditor.cpp
     Source/UI/WaveformView.cpp
     Source/UI/HistoryPanel.cpp
+    Source/UI/KitEditor.cpp
     Source/UI/Theme.cpp)
 
 target_include_directories(BeatFlip PRIVATE Source)

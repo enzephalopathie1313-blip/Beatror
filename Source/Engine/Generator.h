@@ -26,9 +26,10 @@ juce::String describeDecision (const juce::String& decision, int option);
 
 /** Builds a beat from an analysed sample.
     Deterministic for the same analysis + params (+ the same taste profile). Automatic choices are
-    stored in Render::params.decisions; when params.decisions is filled (recall), they are replayed
+    stored in Render::params.decisions; userKits (the user's own drum kits, ids >= 1000) join the
+    automatic kit choice and can be picked by id; when params.decisions is filled (recall), they are replayed
     instead of being chosen again, so a recalled beat never depends on the current taste. */
 std::unique_ptr<Render> generate (const Analysis& analysis, const GenParams& params, const ExitCheck& shouldExit,
-                                  const Taste* taste = nullptr);
+                                  const Taste* taste = nullptr, const CustomKitList* userKits = nullptr);
 
 } // namespace bf

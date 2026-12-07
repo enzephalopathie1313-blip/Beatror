@@ -1,4 +1,5 @@
 #include "Generator.h"
+#include "UserKits.h"
 #include "DrumSynth.h"
 #include "Taste.h"
 #include <algorithm>
@@ -92,7 +93,11 @@ int labBin (float v) { return v < 0.05f ? 0 : (v < 0.35f ? 1 : (v < 0.65f ? 2 : 
 juce::String describeDecision (const juce::String& d, int o)
 {
     auto pick = [o] (const juce::StringArray& a) { return juce::isPositiveAndBelow (o, a.size()) ? a[o] : juce::String(); };
-    if (d == "kit")       return o >= 1 && o <= DrumKit::sampleKitNumber() ? "Kit " + DrumKit::kitName (o) : juce::String();
+    if (d == "kit")
+    {
+        if (o >= userkits::firstUserKitId) { auto n = userkits::nameForId (o); return n.isNotEmpty() ? "Kit " + n : juce::String(); }
+        return o >= 1 && o <= DrumKit::sampleKitNumber() ? "Kit " + DrumKit::kitName (o) : juce::String();
+    }
     if (d == "groove")    return pick (grooveNames()) + " groove";
     if (d == "hats")      return "Hats: " + pick (hatStyleNames());
     if (d == "structure") return o >= 1 ? "Form " + pick (structureNames()) : juce::String();
@@ -554,7 +559,7 @@ namespace
 }
 
 //==============================================================================
-std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, const ExitCheck& shouldExit, const Taste* taste)
+std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, const ExitCheck& shouldExit, const Taste* taste, const CustomKitList* userKits)
 {
     if (a.numBars() < 1 || a.beats.size() < 5)
         return {};
@@ -582,7 +587,16 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     // kit (the one cut from the sample's own drums competes once the stems exist)
     const bool hasSampleKit = a.sampleKit != nullptr && a.sampleKit->numFound() >= 2;
-    if (params.kit == DrumKit::sampleKitNumber())
+    auto userKit = [userKits] (int id) -> const CustomKit*
+    {
+        if (userKits != nullptr)
+            for (auto& k : *userKits)
+                if (k != nullptr && k->id == id && k->numVoices() > 0) return k.get();
+        return nullptr;
+    };
+    if (params.kit >= userkits::firstUserKitId)
+        r->kit = userKit (params.kit) != nullptr ? params.kit : 1;
+    else if (params.kit == DrumKit::sampleKitNumber())
         r->kit = hasSampleKit ? params.kit : 1;
     else if (params.kit > 0)
         r->kit = juce::jlimit (1, DrumKit::numKits(), params.kit);
@@ -591,6 +605,14 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         std::vector<std::pair<int, float>> kits;
         for (int k = 1; k <= DrumKit::numKits(); ++k) kits.push_back ({ k, 1.0f });
         if (hasSampleKit) kits.push_back ({ DrumKit::sampleKitNumber(), 2.5f });
+        // the user's own kits: preferred, but many kits share a bounded weight
+        if (userKits != nullptr)
+        {
+            int n = 0;
+            for (auto& k : *userKits) if (k != nullptr && k->numVoices() >= 2) ++n;
+            for (auto& k : *userKits)
+                if (k != nullptr && k->numVoices() >= 2) kits.push_back ({ k->id, std::min (2.5f, 12.0f / (float) n) });
+        }
         r->kit = chooser.choose ("kit", kits, params.drumSeed);
     }
     if (drumsOn) decisions["kit"] = r->kit;
@@ -1024,7 +1046,8 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     if (drumsOn)
     {
-        DrumKit kit (r->kit, sr, a.sampleKit.get());
+        auto* custom = userKit (r->kit);
+        DrumKit kit = custom != nullptr ? DrumKit (*custom, sr) : DrumKit (r->kit, sr, a.sampleKit.get());
 
         Groove gtype = params.groove;
         if (gtype == Groove::autoPick || gtype == Groove::numGrooves)

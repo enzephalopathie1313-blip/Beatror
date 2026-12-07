@@ -30,6 +30,18 @@ struct SampleKitSounds
     int numFound() const { int n = 0; for (auto& s : sounds) if (s.getNumSamples() > 0) ++n; return n; }
 };
 
+/** A drum kit made of the user's own one-shots. Every voice can hold several variations
+    (round robin). Voices without sounds fall back to a synthesised kit. */
+struct CustomKit
+{
+    juce::String name;
+    int id = 0;                                                        // stable: from the name
+    std::array<std::vector<juce::AudioBuffer<float>>, 5> sounds;       // kick, snare, hat, open hat, rim (mono)
+    double sampleRate = 44100.0;
+    int numVoices() const { int n = 0; for (auto& v : sounds) if (! v.empty()) ++n; return n; }
+};
+using CustomKitList = std::vector<std::shared_ptr<const CustomKit>>;
+
 //==============================================================================
 /** Result of analysing a loaded sample: audio at the engine rate plus beat grid and features. */
 struct Analysis

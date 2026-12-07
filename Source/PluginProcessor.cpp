@@ -19,6 +19,7 @@ BeatFlipProcessor::BeatFlipProcessor()
     params.seed = newSeed();
     params.drumSeed = newSeed();
     taste.fromVar (juce::JSON::parse (tasteFile()));
+    rescanKits();
 }
 
 BeatFlipProcessor::~BeatFlipProcessor()
@@ -28,6 +29,7 @@ BeatFlipProcessor::~BeatFlipProcessor()
     ++sepJob;
     download.reset();
     pool.removeAllJobs (true, 10000);
+    kitPool.removeAllJobs (true, 10000);
     sepPool.removeAllJobs (true, 30000);
 }
 
@@ -87,6 +89,25 @@ void BeatFlipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     juce::ScopedNoDenormals noDenormals;
     midi.clear();
     buffer.clear();
+
+    // kit editor audition (independent of the transport)
+    {
+        const juce::SpinLock::ScopedTryLockType al (auditionLock);
+        if (al.isLocked() && audition != nullptr)
+        {
+            const auto& a = *audition;
+            const double step = auditionRate / hostRate;
+            const int n = a.getNumSamples();
+            for (int i = 0; i < buffer.getNumSamples() && auditionPos < n - 1; ++i, auditionPos += step)
+            {
+                const int p0 = (int) auditionPos;
+                const float f = (float) (auditionPos - p0);
+                const float v = (a.getSample (0, p0) * (1 - f) + a.getSample (0, p0 + 1) * f) * 0.8f;
+                for (int ch = 0; ch < buffer.getNumChannels(); ++ch) buffer.addSample (ch, i, v);
+            }
+            if (auditionPos >= n - 1) audition.reset();
+        }
+    }
 
     gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (outGainDb.load(), -60.0f));
     drumSmoothed.setTargetValue (juce::Decibels::decibelsToGain (drumLevelDb.load(), -60.0f));
@@ -148,7 +169,7 @@ void BeatFlipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             const int c = std::min (ch, srcCh - 1);
             float v = src.getSample (c, p);
             if (mixBeat) v += r.drums.getSample (c, p) * dg;
-            buffer.setSample (ch, i, v * g);
+            buffer.addSample (ch, i, v * g);
         }
         pos += 1.0;
     }
@@ -368,12 +389,13 @@ void BeatFlipProcessor::startGenerate (bf::GenParams p, const juce::String& exis
     auto aliveFlag = alive;
     auto a = analysis;
     auto tasteSnapshot = std::make_shared<bf::Taste> (taste);
+    auto kitsSnapshot = std::make_shared<bf::CustomKitList> (userKits);
 
-    pool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, a, p, job, aliveFlag, existingId, kind, autoplay, path, tasteSnapshot]
+    pool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, a, p, job, aliveFlag, existingId, kind, autoplay, path, tasteSnapshot, kitsSnapshot]
     {
         std::shared_ptr<const bf::Render> r = bf::generate (*a, p,
             [this, job, aliveFlag] { return ! aliveFlag->load() || jobCounter.load() != job; },
-            tasteSnapshot.get());
+            tasteSnapshot.get(), kitsSnapshot.get());
 
         juce::MessageManager::callAsync ([this, aliveFlag, a, r, job, existingId, kind, autoplay, path]
         {
@@ -861,4 +883,200 @@ juce::AudioProcessorEditor* BeatFlipProcessor::createEditor()
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new BeatFlipProcessor();
+}
+
+//==============================================================================
+// user kits
+const bf::userkits::Info* BeatFlipProcessor::getUserKitInfo (int id) const
+{
+    for (auto& k : kitInfos) if (k.id == id) return &k;
+    return nullptr;
+}
+
+std::shared_ptr<const bf::CustomKit> BeatFlipProcessor::getUserKit (int id) const
+{
+    for (auto& k : userKits) if (k != nullptr && k->id == id) return k;
+    return {};
+}
+
+void BeatFlipProcessor::runKitTask (const juce::String& busyText, std::function<juce::String (juce::String&)> task)
+{
+    ++kitTasks;
+    kitMessage = busyText;
+    sendChangeMessage();
+    auto aliveFlag = alive;
+    kitPool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, aliveFlag, task]
+    {
+        juce::String select;
+        const auto message = task != nullptr ? task (select) : juce::String();
+
+        // reload: kits whose files did not change come from the cache
+        auto infos = bf::userkits::scan();
+        bf::CustomKitList kits;
+        std::map<juce::String, std::pair<juce::String, std::shared_ptr<const bf::CustomKit>>> cache;
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        for (auto& info : infos)
+        {
+            juce::String sig;
+            for (int v = 0; v < bf::userkits::numVoices; ++v)
+                for (auto& f : info.folder.getChildFile (bf::userkits::voiceFolder (v)).findChildFiles (juce::File::findFiles, false))
+                    sig << f.getFileName() << f.getSize() << f.getLastModificationTime().toMilliseconds() << ";";
+            const auto key = info.folder.getFullPathName();
+            std::shared_ptr<const bf::CustomKit> k;
+            if (auto it = kitCache.find (key); it != kitCache.end() && it->second.first == sig)
+                k = it->second.second;
+            else
+                k = bf::userkits::load (info, fm);
+            cache[key] = { sig, k };
+            kits.push_back (k);
+        }
+        kitCache = std::move (cache);
+
+        juce::MessageManager::callAsync ([this, aliveFlag, infos, kits, select, message]
+        {
+            if (aliveFlag->load()) setUserKits (infos, kits, select, message);
+        });
+        return juce::ThreadPoolJob::jobHasFinished;
+    }));
+}
+
+void BeatFlipProcessor::setUserKits (std::vector<bf::userkits::Info> infos, bf::CustomKitList kits,
+                                     const juce::String& selectKit, const juce::String& message)
+{
+    // the kit of the current beat changed on disk: hear the change at once
+    int playingKit = render != nullptr ? render->kit : 0;
+    std::shared_ptr<const bf::CustomKit> before = playingKit >= bf::userkits::firstUserKitId ? getUserKit (playingKit) : nullptr;
+
+    kitInfos = std::move (infos);
+    userKits = std::move (kits);
+    if (selectKit.isNotEmpty())
+        for (auto& k : kitInfos) if (k.name == selectKit) editedKit = k.id;
+    if (getUserKitInfo (editedKit) == nullptr)
+        editedKit = kitInfos.empty() ? 0 : kitInfos.front().id;
+    if (params.kit >= bf::userkits::firstUserKitId && getUserKitInfo (params.kit) == nullptr)
+        params.kit = 0, ++paramsVersion;
+
+    --kitTasks;
+    kitMessage = message;
+    ++kitsVersion;
+    sendChangeMessage();
+
+    if (before != nullptr && getUserKit (playingKit) != before && busy == Busy::idle && render != nullptr)
+        startGenerate (render->params, currentEntryId, GenKind::rerender, false);
+}
+
+void BeatFlipProcessor::rescanKits()
+{
+    runKitTask ({}, nullptr);
+}
+
+void BeatFlipProcessor::createKit (const juce::String& name)
+{
+    runKitTask ("CREATING KIT ...", [name] (juce::String& select)
+    {
+        const auto dir = bf::userkits::create (name);
+        select = dir.getFileName();
+        return "Kit '" + select + "' created: drop one-shots on its rows.";
+    });
+}
+
+void BeatFlipProcessor::importKitFolder (const juce::File& folder)
+{
+    runKitTask ("IMPORTING " + folder.getFileName().toUpperCase() + " ...", [this, folder] (juce::String& select)
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        int n = 0;
+        const auto dir = bf::userkits::importFolder (folder, fm, n);
+        if (! dir.isDirectory()) return juce::String ("No usable one-shots in " + folder.getFileName() + ".");
+        select = dir.getFileName();
+        return "Imported " + juce::String (n) + " sounds as kit '" + select + "'.";
+    });
+}
+
+void BeatFlipProcessor::addKitSounds (int kitId, int voice, const juce::Array<juce::File>& files)
+{
+    auto* info = getUserKitInfo (kitId);
+    if (info == nullptr) return;
+    const auto folder = info->folder;
+    runKitTask ("ADDING SOUNDS ...", [folder, voice, files] (juce::String&)
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        juce::Array<juce::File> all;
+        for (auto& f : files)
+        {
+            if (f.isDirectory())
+            {
+                for (auto& c : f.findChildFiles (juce::File::findFiles, true))
+                    if (bf::userkits::isAudioFile (c) && all.size() < 200) all.add (c);
+            }
+            else all.add (f);
+        }
+        const int n = bf::userkits::addFiles (folder, voice, all, fm);
+        return n > 0 ? "Added " + juce::String (n) + (n == 1 ? " sound." : " sounds.") : juce::String ("No audio files added.");
+    });
+}
+
+void BeatFlipProcessor::clearKitVoice (int kitId, int voice)
+{
+    auto* info = getUserKitInfo (kitId);
+    if (info == nullptr) return;
+    const auto folder = info->folder;
+    runKitTask ({}, [folder, voice] (juce::String&)
+    {
+        bf::userkits::clearVoice (folder, voice);
+        return juce::String();
+    });
+}
+
+void BeatFlipProcessor::deleteKit (int kitId)
+{
+    auto* info = getUserKitInfo (kitId);
+    if (info == nullptr) return;
+    const auto folder = info->folder;
+    const auto name = info->name;
+    runKitTask ({}, [folder, name] (juce::String&)
+    {
+        return bf::userkits::remove (folder) ? "Kit '" + name + "' moved to the trash." : juce::String ("Could not delete the kit.");
+    });
+}
+
+bool BeatFlipProcessor::canSaveSampleKit() const
+{
+    return analysis != nullptr && analysis->sampleKit != nullptr && analysis->sampleKit->numFound() > 0;
+}
+
+void BeatFlipProcessor::saveSampleKitAsKit()
+{
+    if (! canSaveSampleKit()) return;
+    auto sk = analysis->sampleKit;
+    const auto name = analysis->name;
+    runKitTask ("SAVING KIT ...", [sk, name] (juce::String& select)
+    {
+        const auto dir = bf::userkits::saveSounds (name, sk->sounds, sk->sampleRate);
+        select = dir.getFileName();
+        return "Saved the one-shots of the sample as kit '" + select + "'.";
+    });
+}
+
+void BeatFlipProcessor::auditionKitVoice (int kitId, int voice)
+{
+    auto kit = getUserKit (kitId);
+    if (kit == nullptr || ! juce::isPositiveAndBelow (voice, bf::userkits::numVoices) || kit->sounds[(size_t) voice].empty())
+        return;
+    const auto& vars = kit->sounds[(size_t) voice];
+    int& next = auditionNext[{ kitId, voice }];
+    auto sound = std::make_shared<const juce::AudioBuffer<float>> (vars[(size_t) (next++ % (int) vars.size())]);
+    const juce::SpinLock::ScopedLockType l (auditionLock);
+    audition = sound;
+    auditionRate = kit->sampleRate;
+    auditionPos = 0;
+}
+
+void BeatFlipProcessor::stopAudition()
+{
+    const juce::SpinLock::ScopedLockType l (auditionLock);
+    audition.reset();
 }

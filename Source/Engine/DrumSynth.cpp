@@ -1,4 +1,5 @@
 #include "DrumSynth.h"
+#include "UserKits.h"
 #include <cmath>
 
 namespace bf
@@ -202,6 +203,7 @@ static juce::AudioBuffer<float> resampleMono (const juce::AudioBuffer<float>& in
 juce::String DrumKit::kitName (int kitNumber)
 {
     if (kitNumber == sampleKitNumber()) return "Sample";
+    if (kitNumber >= userkits::firstUserKitId) { auto n = userkits::nameForId (kitNumber); return n.isNotEmpty() ? n : "User kit"; }
     return kits[juce::jlimit (1, kitCount, kitNumber) - 1].name;
 }
 
@@ -240,13 +242,40 @@ DrumKit::DrumKit (int kitNumber, double sr, const SampleKitSounds* fromSample)
     }
 }
 
+DrumKit::DrumKit (const CustomKit& custom, double sr) : DrumKit (1, sr)
+{
+    for (int v = 0; v < numDrumVoices; ++v)
+        for (auto& b : custom.sounds[(size_t) v])
+            variations[(size_t) v].push_back (std::abs (custom.sampleRate - sr) > 0.5 ? resampleMono (b, custom.sampleRate, sr) : b);
+
+    // no open hat: a quieter closed hat; no closed hat: the start of the open one
+    if (variations[hatOpen].empty() && ! variations[hatClosed].empty())
+        for (auto b : variations[hatClosed]) { b.applyGain (0.8f); variations[hatOpen].push_back (std::move (b)); }
+    if (variations[hatClosed].empty() && ! variations[hatOpen].empty())
+        for (auto& o : variations[hatOpen])
+        {
+            const int len = std::min (o.getNumSamples(), (int) (0.08 * sr));
+            juce::AudioBuffer<float> b (1, len);
+            for (int i = 0; i < len; ++i)
+                b.setSample (0, i, o.getSample (0, i) * 1.15f * (i > len * 2 / 3 ? (float) (len - i) / (float) (len - len * 2 / 3) : 1.0f));
+            variations[hatClosed].push_back (std::move (b));
+        }
+    for (int v = 0; v < numDrumVoices; ++v)
+        if (! variations[(size_t) v].empty())
+            sounds[(size_t) v] = variations[(size_t) v].front();
+    swing = 0.56f;
+}
+
 void DrumKit::render (const std::vector<DrumHit>& hits, juce::AudioBuffer<float>& out) const
 {
+    std::array<int, numDrumVoices> nextVariation {};
     const int len = out.getNumSamples();
     for (size_t h = 0; h < hits.size(); ++h)
     {
         const auto& hit = hits[h];
-        const auto& s = sounds[(size_t) hit.voice];
+        const auto& vars = variations[(size_t) hit.voice];
+        const auto& s = vars.empty() ? sounds[(size_t) hit.voice]
+                                     : vars[(size_t) (nextVariation[(size_t) hit.voice]++ % (int) vars.size())];
         const int start = (int) std::lround (hit.time);
         if (start >= len) continue;
 

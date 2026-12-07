@@ -22,6 +22,59 @@ namespace
     float onePole (double hz, double sr) { return (float) std::exp (-2.0 * juce::MathConstants<double>::pi * hz / sr); }
 }
 
+int classifyOneShot (const juce::AudioBuffer<float>& b, double sr)
+{
+    const int n = b.getNumSamples();
+    if (n < 16) return snare;
+    std::vector<float> x ((size_t) n);
+    for (int i = 0; i < n; ++i)
+    {
+        float v = 0;
+        for (int ch = 0; ch < b.getNumChannels(); ++ch) v += b.getSample (ch, i);
+        x[(size_t) i] = v;
+    }
+    // skip leading silence
+    float peak = 0;
+    for (float v : x) peak = std::max (peak, std::abs (v));
+    if (peak <= 0) return snare;
+    int a = 0;
+    while (a < n - 1 && std::abs (x[(size_t) a]) < 0.05f * peak) ++a;
+
+    const float aL = onePole (150.0, sr), aH = onePole (5000.0, sr);
+    float l1 = 0, l2 = 0, h1 = 0;
+    double e = 0, el = 0, eh = 0;
+    const int a80 = std::min (n, a + (int) (0.08 * sr));
+    for (int i = a; i < a80; ++i)
+    {
+        const float v = x[(size_t) i];
+        l1 = aL * l1 + (1 - aL) * v;
+        l2 = aL * l2 + (1 - aL) * l1;
+        h1 = aH * h1 + (1 - aH) * v;
+        e += (double) v * v; el += (double) l2 * l2; eh += (double) (v - h1) * (v - h1);
+    }
+    if (e <= 0) return snare;
+    const float low = (float) (el / e), high = (float) (eh / e);
+
+    // decay: time until a 5 ms window falls 20 dB under the first 30 ms
+    const int w = std::max (32, (int) (0.005 * sr));
+    double e30 = 0;
+    const int a30 = std::min (n, a + (int) (0.03 * sr));
+    for (int i = a; i < a30; ++i) e30 += (double) x[(size_t) i] * x[(size_t) i];
+    const double ref = std::sqrt (e30 / std::max (1, a30 - a));
+    float decayMs = (float) (n - a) * 1000.0f / (float) sr;
+    for (int i = a30; i + w < n; i += w)
+    {
+        double ew = 0;
+        for (int j = i; j < i + w; ++j) ew += (double) x[(size_t) j] * x[(size_t) j];
+        if (std::sqrt (ew / w) < 0.1 * ref) { decayMs = (float) (i - a) * 1000.0f / (float) sr; break; }
+    }
+
+    if (low > 0.45f) return kick;
+    if (high > 0.35f && low < 0.08f) return decayMs > 160.0f ? hatOpen : hatClosed;
+    if (low < 0.12f && high < 0.25f && decayMs < 90.0f) return rim;
+    return snare;
+}
+
 std::shared_ptr<SampleKitSounds> extractSampleKit (const juce::AudioBuffer<float>& stem, double sr)
 {
     auto kit = std::make_shared<SampleKitSounds>();
