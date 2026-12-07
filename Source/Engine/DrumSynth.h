@@ -14,23 +14,18 @@ struct DrumHit
     float velocity = 1.0f;
 };
 
-/** A procedurally synthesised drum kit (no samples are shipped with the plugin). */
+/** Plays the user's own one-shots (BeatFlip has no built-in drum sounds).
+    Every variation of a voice is used in turn (round robin); voices the kit lacks stay silent. */
 class DrumKit
 {
 public:
-    /** kitNumber 1..numKits() = synthesised kits, sampleKitNumber() = one-shots cut from the
-        sample's own drum stem (voices it lacks fall back to kit 1). */
-    DrumKit (int kitNumber, double sampleRate, const SampleKitSounds* fromSample = nullptr);
-
-    /** A user kit: its sounds, with every variation of a voice used in turn (round robin).
-        Voices the kit lacks come from synthesised kit 1. */
+    DrumKit() = default;                                   // silent
     DrumKit (const CustomKit& custom, double sampleRate);
 
-    static int numKits();
-    static int sampleKitNumber() { return numKits() + 1; }
-    static juce::String kitName (int kitNumber);
+    /** Name of a user kit id. */
+    static juce::String kitName (int kitId);
 
-    const juce::AudioBuffer<float>& sound (int voice) const { return sounds[(size_t) voice]; }
+    bool isEmpty() const;
     float defaultSwing() const noexcept { return swing; }
     float hatPan() const noexcept { return pan; }
 
@@ -38,9 +33,8 @@ public:
     void render (const std::vector<DrumHit>& hits, juce::AudioBuffer<float>& out) const;
 
 private:
-    std::array<juce::AudioBuffer<float>, numDrumVoices> sounds;
-    std::array<std::vector<juce::AudioBuffer<float>>, numDrumVoices> variations;   // user kits
-    float swing = 0.55f;
+    std::array<std::vector<juce::AudioBuffer<float>>, numDrumVoices> variations;
+    float swing = 0.56f;
     float pan = 0.15f;
 };
 

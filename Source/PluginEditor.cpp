@@ -445,7 +445,7 @@ void Logo::paint (juce::Graphics& g)
     g.drawText ("BEATFLIP", top, juce::Justification::centredLeft);
     g.setColour (theme::dim);
     g.setFont (theme::mono (10.0f));
-    g.drawText ("SAMPLE > BEAT  //  AI 0.4", r.withTrimmedLeft (7), juce::Justification::topLeft);
+    g.drawText ("SAMPLE > BEAT  //  AI 0.5", r.withTrimmedLeft (7), juce::Justification::topLeft);
 }
 
 void LcdDisplay::paint (juce::Graphics& g)
@@ -465,10 +465,8 @@ void LcdDisplay::paint (juce::Graphics& g)
         title = rnd->sampleName.toUpperCase() + (e != nullptr ? "  #" + juce::String (e->number) : juce::String());
         l2 = "BPM " + juce::String (rnd->bpm, 1) + "   BARS " + juce::String (rnd->numBars) + "   "
            + (rnd->params.drums == bf::DrumsMode::none ? juce::String ("NO DRUMS")
-                                                       : "KIT " + (rnd->kit >= bf::userkits::firstUserKitId ? juce::String ("* ")
-                                                                                                                 : juce::String (rnd->kit).paddedLeft ('0', 2) + " ")
-                                                         + bf::DrumKit::kitName (rnd->kit).toUpperCase()
-                                                         + "   GROOVE " + rnd->grooveName.toUpperCase());
+              : rnd->noKit ? juce::String ("NO KIT YET: KIT > + ADD MY KIT")
+                           : "KIT " + bf::DrumKit::kitName (rnd->kit).toUpperCase() + "   GROOVE " + rnd->grooveName.toUpperCase());
         l3 = "FORM " + rnd->structure + "   SRC " + rnd->sourceName.toUpperCase() + "   CHOPS " + juce::String ((int) rnd->chopList.size())
            + "   FX " + juce::String (rnd->numFxSlots)
            + "   SEED " + seedText (rnd->params.seed) + "/" + seedText (rnd->params.drumSeed);
@@ -575,6 +573,10 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     syncBtn.onClick = [this] { proc.setSyncToHost (syncBtn.getToggleState()); };
     liveBtn.setTooltip ("Re-render instantly when a setting or LAB knob changes (same seeds)");
     liveBtn.onClick = [this] { proc.setLive (liveBtn.getToggleState()); };
+    addAndMakeVisible (proBtn);
+    proBtn.setClickingTogglesState (true);
+    proBtn.setTooltip ("PRO: all settings, LAB effects and the TASTE panel. Off: only what you need to make a beat.");
+    proBtn.onClick = [this] { setProMode (proBtn.getToggleState()); };
 
     auto setupLevel = [this] (juce::Label& label, juce::Slider& s, juce::Label& value, double min, double max, double initial)
     {
@@ -663,6 +665,7 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     kitBox.onChange = [this]
     {
         if (kitBox.getSelectedId() == manageKitsItem) { showKits (true); syncControlsFromParams(); return; }
+        if (kitBox.getSelectedId() == addKitItem) { syncControlsFromParams(); addMyKit(); return; }
         proc.params.kit = kitBox.getSelectedId() - 1;
         kitEditor.refresh();
         paramsEdited();
@@ -788,6 +791,7 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     refreshFromProcessor();
     setSize (editorW, editorH);
     startTimerHz (30);
+    setProMode (proc.getProMode());
 
    #if BEATFLIP_DEV_HOOKS
     // Development only: BEATFLIP_DEV_SAMPLE=<file> BEATFLIP_DEV_SNAPSHOT=<png> loads, generates and saves a screenshot.
@@ -813,7 +817,7 @@ void BeatFlipEditor::syncControlsFromParams()
     (p.drums == bf::DrumsMode::none ? drumsOff : (p.drums == bf::DrumsMode::breakbeat ? drumsBreak : drumsKit))
         .setToggleState (true, juce::dontSendNotification);
     kitBox.setEnabled (p.drums != bf::DrumsMode::none);
-    kitBox.setSelectedId ((p.kit >= bf::userkits::firstUserKitId ? p.kit : juce::jlimit (0, bf::DrumKit::sampleKitNumber(), p.kit)) + 1,
+    kitBox.setSelectedId ((p.kit >= bf::userkits::firstUserKitId && proc.getUserKitInfo (p.kit) != nullptr ? p.kit : 0) + 1,
                           juce::dontSendNotification);
     sourceBox.setSelectedId ((int) p.source + 1, juce::dontSendNotification);
     tastePanel.amount.setValue (std::round (p.taste * 100.0f), juce::sendNotificationSync);
@@ -875,6 +879,12 @@ void BeatFlipEditor::zeroLab()
 
 void BeatFlipEditor::changeListenerCallback (juce::ChangeBroadcaster*)
 {
+    // first beat without a kit: show where kits come from
+    if (auto r = proc.getRender(); r != nullptr && r->noKit && ! shownNoKitHelp && ! kitEditor.isVisible())
+    {
+        shownNoKitHelp = true;
+        showKits (true);
+    }
     if (seenKitsVersion != proc.getKitsVersion())
     {
         rebuildKitBox();
@@ -1098,19 +1108,43 @@ void BeatFlipEditor::filesDropped (const juce::StringArray& files, int, int)
 void BeatFlipEditor::rebuildKitBox()
 {
     kitBox.clear (juce::dontSendNotification);
-    kitBox.addItem ("RND", 1);
-    for (int k = 1; k <= bf::DrumKit::sampleKitNumber(); ++k)
-        kitBox.addItem (juce::String (k).paddedLeft ('0', 2) + " " + bf::DrumKit::kitName (k).toUpperCase(), k + 1);
     const auto& kits = proc.getUserKitInfos();
-    if (! kits.empty())
-    {
-        kitBox.addSectionHeading ("MY KITS");
-        for (auto& k : kits)
-            kitBox.addItem ("* " + k.name.toUpperCase(), k.id + 1);
-    }
+    kitBox.addItem (kits.empty() ? "NO KIT - ADD ONE" : "RND (my kits)", 1);
+    for (auto& k : kits)
+        kitBox.addItem (k.name.toUpperCase(), k.id + 1);
     kitBox.addSeparator();
+    kitBox.addItem ("+ ADD MY KIT (folder) ...", addKitItem);
     kitBox.addItem ("Manage kits ...", manageKitsItem);
     seenKitsVersion = proc.getKitsVersion();
+}
+
+void BeatFlipEditor::addMyKit()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Choose a folder with your one-shots (kicks, snares, hats ...)",
+                                                   juce::File::getSpecialLocation (juce::File::userMusicDirectory));
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [this] (const juce::FileChooser& fc)
+                          {
+                              if (fc.getResult().isDirectory())
+                              {
+                                  proc.importKitFolder (fc.getResult());
+                                  showKits (true);
+                              }
+                          });
+}
+
+void BeatFlipEditor::setProMode (bool pro)
+{
+    proMode = pro;
+    proBtn.setToggleState (pro, juce::dontSendNotification);
+    proc.setProMode (pro);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &loopLabel, &loopBox, &varLabel, &varBox, &secLabel, &secBox,
+                                    &grooveLabel, &grooveBox, &outputLabel, &stereoBtn, &monoBtn, &sourceLabel, &sourceBox,
+                                    &diceBtn, &zeroBtn, &tastePanel, &syncBtn, &liveBtn })
+        c->setVisible (pro);
+    for (auto& k : labKnobs) k->setVisible (pro);
+    resized();
+    repaint();
 }
 
 void BeatFlipEditor::showKits (bool show)
@@ -1127,7 +1161,7 @@ void BeatFlipEditor::paint (juce::Graphics& g)
 {
     g.fillAll (theme::bg);
     theme::drawModule (g, engineModule, "01 // ENGINE", theme::accent);
-    if (! kitEditor.isVisible())
+    if (! kitEditor.isVisible() && proMode)
         theme::drawModule (g, labModule, "02 // LAB - EXPERIMENTAL", theme::accent2);
     theme::drawModule (g, outputModule, "03 // OUTPUT", theme::dim);
 
@@ -1171,8 +1205,11 @@ void BeatFlipEditor::resized()
     rheader.removeFromLeft (6);
     libraryBtn.setBounds (rheader);
     right.removeFromTop (12);
-    tastePanel.setBounds (right.removeFromBottom (160));
-    right.removeFromBottom (6);
+    if (proMode)
+    {
+        tastePanel.setBounds (right.removeFromBottom (160));
+        right.removeFromBottom (6);
+    }
     historyPanel.setBounds (right);
 
     left.removeFromTop (12);
@@ -1192,8 +1229,9 @@ void BeatFlipEditor::resized()
         tr.removeFromLeft (5);
     }
     tr.removeFromLeft (8);
-    for (auto* b : { &loopBtn, &syncBtn, &liveBtn })
+    for (auto* b : { &loopBtn, &syncBtn, &liveBtn, &proBtn })
     {
+        if (! b->isVisible()) continue;
         b->setBounds (tr.removeFromLeft (60));
         tr.removeFromLeft (5);
     }
@@ -1237,27 +1275,33 @@ void BeatFlipEditor::resized()
         return c;
     };
 
-    auto drums = group (drumsLabel, 228);
+    auto drums = group (drumsLabel, proMode ? 228 : 380);
     drumsKit.setBounds (drums.removeFromLeft (42));
     drumsBreak.setBounds (drums.removeFromLeft (46));
     drumsOff.setBounds (drums.removeFromLeft (42));
     drums.removeFromLeft (5);
     kitBox.setBounds (drums);
-    bpmBox.setBounds (group (bpmLabel, 74));
-    loopBox.setBounds (group (loopLabel, 84));
-    varBox.setBounds (group (varLabel, 74));
-    secBox.setBounds (group (secLabel, 74));
-    grooveBox.setBounds (group (grooveLabel, 100));
-    sourceBox.setBounds (group (sourceLabel, 104));
-    lengthBox.setBounds (group (lengthLabel, 58));
-    auto out = group (outputLabel, ctrls.getWidth());
-    stereoBtn.setBounds (out.removeFromLeft (out.getWidth() / 2));
-    monoBtn.setBounds (out);
+    bpmBox.setBounds (group (bpmLabel, proMode ? 74 : 110));
+    if (proMode)
+    {
+        loopBox.setBounds (group (loopLabel, 84));
+        varBox.setBounds (group (varLabel, 74));
+        secBox.setBounds (group (secLabel, 74));
+        grooveBox.setBounds (group (grooveLabel, 100));
+        sourceBox.setBounds (group (sourceLabel, 104));
+    }
+    lengthBox.setBounds (group (lengthLabel, proMode ? 58 : 90));
+    if (proMode)
+    {
+        auto out = group (outputLabel, ctrls.getWidth());
+        stereoBtn.setBounds (out.removeFromLeft (out.getWidth() / 2));
+        monoBtn.setBounds (out);
+    }
 
     left.removeFromTop (16);
 
-    // lab module
-    labModule = left.removeFromTop (112);
+    // lab module (PRO only)
+    labModule = proMode ? left.removeFromTop (112) : left.withHeight (0);
     auto lm = labModule.reduced (10, 8);
     auto labButtons = lm.removeFromRight (80);
     diceBtn.setBounds (labButtons.removeFromTop (lm.getHeight() / 2).reduced (0, 6));
@@ -1267,7 +1311,7 @@ void BeatFlipEditor::resized()
     for (auto& k : labKnobs)
         k->setBounds (lm.removeFromLeft (kw));
 
-    left.removeFromTop (16);
+    if (proMode) left.removeFromTop (16);
 
     // output module (bottom)
     statusLabel.setBounds (left.removeFromBottom (20));
@@ -1289,5 +1333,5 @@ void BeatFlipEditor::resized()
     waveform.setBounds (left);
 
     // the kit editor covers LAB + waveform while it is open
-    kitEditor.setBounds (labModule.getUnion (overview.getBounds()).withTop (labModule.getY() - 8));
+    kitEditor.setBounds (labModule.getUnion (overview.getBounds()).withTop ((proMode ? labModule.getY() : waveform.getY()) - 8));
 }

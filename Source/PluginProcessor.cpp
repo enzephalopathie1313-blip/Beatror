@@ -15,7 +15,7 @@ BeatFlipProcessor::BeatFlipProcessor()
     gainSmoothed.setCurrentAndTargetValue (1.0f);
     drumSmoothed.reset (hostRate, 0.05);
     drumSmoothed.setCurrentAndTargetValue (1.0f);
-    autoSeparate = settings().getBoolValue ("autoSeparate", true);
+    autoSeparate = settings().getBoolValue ("autoSeparate2", false);   // heavy: only on request by default
     params.seed = newSeed();
     params.drumSeed = newSeed();
     taste.fromVar (juce::JSON::parse (tasteFile()));
@@ -649,7 +649,7 @@ void BeatFlipProcessor::setStemState (StemState st, const juce::String& message)
 void BeatFlipProcessor::setAutoSeparate (bool b)
 {
     autoSeparate = b;
-    settings().setValue ("autoSeparate", b);
+    settings().setValue ("autoSeparate2", b);
     settings().saveIfNeeded();
     if (b && analysis != nullptr && analysis->stems == nullptr && stemState != StemState::separating)
         startSeparation();
@@ -749,7 +749,7 @@ void BeatFlipProcessor::finishStems (std::shared_ptr<const bf::Analysis> withSte
 
     // re-render the current beat with the stems (same seeds, let it pick the source and kit again)
     if (render != nullptr && busy == Busy::idle
-        && (params.source != bf::Source::full || params.kit == bf::DrumKit::sampleKitNumber()))
+        && params.source != bf::Source::full)
     {
         auto p = params;
         p.seed = render->params.seed;

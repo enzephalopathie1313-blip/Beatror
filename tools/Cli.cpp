@@ -16,6 +16,20 @@
 
 using namespace bf;
 
+/** The kits in the user's kit folder (BeatFlip has no built-in drums). */
+static const CustomKitList* cliKits()
+{
+    static CustomKitList kits = []
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        CustomKitList k;
+        for (auto& info : userkits::scan()) k.push_back (userkits::load (info, fm));
+        return k;
+    }();
+    return &kits;
+}
+
 static int makeTest (const juce::File& out, double bpm, double seconds, double offset)
 {
     const double sr = 44100;
@@ -76,7 +90,7 @@ static int run (const juce::File& in, const juce::File& outDir, juce::uint32 see
     p.bpm = bpm;
     p.drumSeed = seed * 3 + 1;
     for (int i = 0; i < Lab::numParams; ++i) p.lab[i] = lab;
-    auto r = generate (*a, p, {});
+    auto r = generate (*a, p, {}, nullptr, cliKits());
     auto t2 = juce::Time::getMillisecondCounterHiRes();
     if (r == nullptr) { std::cerr << "generation failed\n"; return 1; }
     std::cout << "generate: " << (t2 - t1) << " ms, bpm " << r->bpm << ", kit " << r->kit << " (" << DrumKit::kitName (r->kit)
@@ -112,7 +126,7 @@ static int variety (const juce::File& in, int n, bool novelty)
         p.seed = (juce::uint32) (1000 + i * 7);
         p.drumSeed = (juce::uint32) (5000 + i * 13);
         if (novelty) p.avoidBars = recent;
-        auto r = generate (*a, p, {});
+        auto r = generate (*a, p, {}, nullptr, cliKits());
         if (r == nullptr) continue;
         std::vector<int> grid;
         juce::String kicks;
@@ -219,11 +233,11 @@ static int separateCmd (const juce::File& in, const juce::File& outDir)
     for (auto d : withStems->beatDrumness) drumAfter += d;
     std::cout << "mean drumness per beat: before " << drumBefore / a->beatDrumness.size() << ", from drum stem " << drumAfter / withStems->beatDrumness.size() << "\n";
 
-    for (int k : { 0, DrumKit::sampleKitNumber() })
+    for (int k : { 0 })
     {
         GenParams p;
         p.seed = 7; p.drumSeed = 11; p.kit = k;
-        auto r = generate (*withStems, p, {});
+        auto r = generate (*withStems, p, {}, nullptr, cliKits());
         if (r == nullptr) { std::cerr << "generation failed\n"; return 1; }
         std::cout << "beat: source " << r->sourceName << ", kit " << DrumKit::kitName (r->kit) << ", groove " << r->grooveName << "\n";
         writeStem (*r, Stem::beat, outDir, "beat_kit" + juce::String (k));
@@ -268,7 +282,7 @@ static int tasteSim (const juce::File& in, int n, float amount)
                 p.seed = (juce::uint32) (100 + i * 17 + rep * 100003);
                 p.drumSeed = (juce::uint32) (900 + i * 29 + rep * 7919);
                 p.taste = amt;
-                auto r = generate (*a, p, {}, &taste);
+                auto r = generate (*a, p, {}, &taste, cliKits());
                 if (r == nullptr) continue;
                 const auto& d = r->params.decisions;
                 const int u = utility (d);
@@ -314,11 +328,11 @@ static int recallTest (const juce::File& in)
         p.seed = (juce::uint32) (40 + i);
         p.drumSeed = (juce::uint32) (90 + i);
         p.taste = 1.0f;
-        auto r1 = generate (*a, p, {}, &taste);
+        auto r1 = generate (*a, p, {}, &taste, cliKits());
         taste.reward (r1->params.decisions, rng.nextFloat() * 2 - 1);   // the taste changes
         auto stored = GenParams::fromVar (juce::JSON::parse (juce::JSON::toString (r1->params.toVar())));
         Taste other;   // completely different profile at recall time
-        auto r2 = generate (*a, stored, {}, &other);
+        auto r2 = generate (*a, stored, {}, &other, cliKits());
         bool equal = r1->beat.getNumSamples() == r2->beat.getNumSamples();
         for (int ch = 0; equal && ch < 2; ++ch)
             for (int n = 0; n < r1->beat.getNumSamples(); ++n)
@@ -377,10 +391,34 @@ static int kitTest (const juce::File& folder, const juce::File& sample, const ju
     }
     std::cout << "automatic choice used a user kit in " << chosen << " of 60 beats\n";
 
-    // recall without the kit falls back to a synth kit instead of failing
+    // recall without any kit: the beat comes back without drums instead of failing
     auto r2 = generate (*a, r->params, {}, nullptr, nullptr);
-    std::cout << "recall without the kit: kit " << r2->kit << "\n";
+    std::cout << "recall without the kit: kit " << r2->kit << ", no kit flag " << r2->noKit << "\n";
     return r->kit == id ? 0 : 1;
+}
+
+/** How unevenly the detected beats are spaced: with per-half-beat playback this was a speed
+    (pitch) change on every half beat. */
+static int jitter (const juce::File& in)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    juce::String error;
+    auto a = loadAndAnalyse (in, fm, 44100.0, 70.0, {}, error);
+    if (a == nullptr) { std::cerr << error << "\n"; return 1; }
+    const double period = 60.0 * a->sampleRate / a->bpm;
+    double sum = 0, mx = 0;
+    int n = 0;
+    for (size_t i = 1; i < a->beats.size(); ++i)
+    {
+        const double dev = std::abs ((a->beats[i] - a->beats[i - 1]) / period - 1.0);
+        sum += dev; mx = std::max (mx, dev); ++n;
+    }
+    // speed error of a half beat ~ deviation of the half-beat length
+    std::cout << in.getFileName() << ": bpm " << a->bpm << ", beats " << a->beats.size()
+              << ", mean speed error per beat " << 100.0 * sum / std::max (1, n) << " % (max " << 100.0 * mx << " %)"
+              << " = about " << 1200.0 * std::log2 (1.0 + sum / std::max (1, n)) << " cents\n";
+    return 0;
 }
 
 int main (int argc, char* argv[])
@@ -416,6 +454,9 @@ int main (int argc, char* argv[])
         return tasteSim (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),
                          args.size() > 2 ? args[2].getIntValue() : 80,
                          args.size() > 3 ? (float) args[3].getDoubleValue() : 0.6f);
+
+    if (args[0] == "jitter" && args.size() >= 2)
+        return jitter (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]));
 
     if (args[0] == "kit-test" && args.size() >= 4)
         return kitTest (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),

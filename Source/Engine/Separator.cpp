@@ -127,7 +127,8 @@ std::shared_ptr<StemSet> separate (const juce::File& modelFile,
     // ~1.2 GB of RAM per worker thread: stay well inside the machine's memory
     const int memMB = juce::SystemStats::getMemorySizeInMegabytes();
     const int byMemory = memMB > 0 ? std::max (1, (memMB - 6000) / 1400) : 2;
-    int threads = juce::jlimit (1, 6, std::min (juce::SystemStats::getNumCpus() - 1, byMemory));
+    // at most half of the cores (and 4): the DAW stays responsive while it runs
+    int threads = juce::jlimit (1, 4, std::min (juce::SystemStats::getNumCpus() / 2, byMemory));
     if (const auto forced = juce::SystemStats::getEnvironmentVariable ("BEATFLIP_SEPARATION_THREADS", {}).getIntValue(); forced > 0)
         threads = forced;
     std::vector<std::vector<float>> out;

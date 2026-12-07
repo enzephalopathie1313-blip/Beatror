@@ -91,7 +91,7 @@ struct GenParams
 {
     Mode mode = Mode::beat;
     DrumsMode drums = DrumsMode::kit;
-    int kit = 0;            // 0 = random, 1..numKits
+    int kit = 0;            // 0 = random among the user's kits, else a user kit id (>= 1000)
     int bpm = 0;            // 0 = detected tempo, -1 = host tempo (resolved before generating), else varispeed
     int loopBars = 0;       // 0 = auto, 1, 2 or 4
     int variation = 8;      // 0 = none, 4 or 8 (every Nth bar)
@@ -170,7 +170,8 @@ struct Render
     std::vector<DrumEvent> drumEvents;
     std::vector<int> usedSegmentBars;      // source bars of the section loops
     int numFxSlots = 0;                    // slots changed by the lab
-    juce::String sourceName;               // "Full", "No drums", ...
+    juce::String sourceName;
+    bool noKit = false;                    // drums were asked for, but the user has no kit yet               // "Full", "No drums", ...
 
     juce::String sampleName;
 

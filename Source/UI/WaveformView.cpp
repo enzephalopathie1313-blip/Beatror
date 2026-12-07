@@ -52,20 +52,41 @@ static void drawColumns (juce::Graphics& g, const Peaks& p, juce::Rectangle<int>
 }
 
 //==============================================================================
-void WaveformView::setSource (std::shared_ptr<const bf::Analysis> a) { analysis = a; repaint(); }
+WaveformView::WaveformView()
+{
+    setBufferedToImage (true);
+    playheadLine.setInterceptsMouseClicks (false, false);
+    playheadLine.setBufferedToImage (true);
+    addChildComponent (playheadLine);
+}
+
+void WaveformView::placePlayhead()
+{
+    const auto* buf = currentBuffer();
+    const bool show = render != nullptr && buf != nullptr && buf->getNumSamples() > 0 && busyText.isEmpty();
+    playheadLine.setVisible (show);
+    if (! show) return;
+    const auto area = getLocalBounds().reduced (2, 2);
+    const int x = area.getX() + (int) std::lround (playhead / buf->getNumSamples() * area.getWidth());
+    playheadLine.setBounds (x - 6, area.getY(), 7, area.getHeight());
+}
+
+void WaveformView::setSource (std::shared_ptr<const bf::Analysis> a) { if (a == analysis) return; analysis = a; repaint(); placePlayhead(); }
 
 void WaveformView::setRender (std::shared_ptr<const bf::Render> r, bf::Stem s)
 {
+    if (r == render && stem == (s == bf::Stem::chopsMidi ? bf::Stem::chops : (s == bf::Stem::drumsMidi ? bf::Stem::drums : s))) return;
     render = r;
     stem = s == bf::Stem::chopsMidi ? bf::Stem::chops : (s == bf::Stem::drumsMidi ? bf::Stem::drums : s);
     repaint();
+    placePlayhead();
 }
 
 void WaveformView::setPlayhead (double pos)
 {
     if (std::abs (pos - playhead) < 1.0) return;
     playhead = pos;
-    repaint();
+    placePlayhead();
 }
 
 void WaveformView::setBusyText (const juce::String& t)
@@ -73,6 +94,7 @@ void WaveformView::setBusyText (const juce::String& t)
     if (t == busyText) return;
     busyText = t;
     repaint();
+    placePlayhead();
 }
 
 const juce::AudioBuffer<float>* WaveformView::currentBuffer() const
@@ -103,7 +125,16 @@ void WaveformView::paint (juce::Graphics& g)
     {
         g.setColour (theme::dim);
         g.setFont (theme::mono (15.0f));
-        g.drawText (busyText.isNotEmpty() ? busyText : "DROP A SAMPLE HERE  //  OR PRESS LOAD", area, juce::Justification::centred);
+        if (busyText.isNotEmpty())
+            g.drawText (busyText, area, juce::Justification::centred);
+        else
+        {
+            g.drawText ("1.  DROP A SAMPLE HERE  (or press LOAD)", area.withTrimmedBottom (area.getHeight() / 2 - 4), juce::Justification::centredBottom);
+            g.drawText ("2.  PRESS GENERATE  (Enter)", area.withTrimmedTop (area.getHeight() / 2 - 10).withHeight (24), juce::Justification::centred);
+            g.setFont (theme::mono (12.0f));
+            g.drawText ("Your own drums: drop a FOLDER of one-shots here, or KIT -> + ADD MY KIT",
+                        area.withTrimmedTop (area.getHeight() / 2 + 26).withHeight (20), juce::Justification::centred);
+        }
         g.setColour (theme::outline);
         g.drawRoundedRectangle (bounds.toFloat().reduced (0.5f), 4.0f, 1.0f);
         return;
@@ -187,15 +218,6 @@ void WaveformView::paint (juce::Graphics& g)
     const float lw = (float) juce::GlyphArrangement::getStringWidthInt (theme::mono (11.0f, true), label) + 16.0f;
     drawPill (g, { (float) area.getRight() - lw - 6, (float) area.getY() + 6, lw, 16.0f }, theme::text, theme::bg, label);
 
-    // playhead
-    if (render != nullptr)
-    {
-        const float x = (float) area.getX() + (float) (playhead / len * w);
-        g.setColour (theme::text);
-        g.fillRect (x - 1.0f, (float) area.getY(), 2.0f, (float) area.getHeight());
-        g.setColour (theme::text.withAlpha (0.12f));
-        g.fillRect (x - 6.0f, (float) area.getY(), 5.0f, (float) area.getHeight());
-    }
 
     if (busyText.isNotEmpty())
     {
@@ -222,7 +244,7 @@ void WaveformView::mouseDown (const juce::MouseEvent& e) { seekFrom (e); }
 void WaveformView::mouseDrag (const juce::MouseEvent& e) { seekFrom (e); }
 
 //==============================================================================
-void OverviewView::setSource (std::shared_ptr<const bf::Analysis> a) { analysis = a; repaint(); }
+void OverviewView::setSource (std::shared_ptr<const bf::Analysis> a) { if (a == analysis) return; analysis = a; repaint(); }
 
 void OverviewView::setRender (std::shared_ptr<const bf::Render> r, bf::Stem s)
 {

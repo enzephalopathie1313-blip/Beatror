@@ -95,8 +95,8 @@ juce::String describeDecision (const juce::String& d, int o)
     auto pick = [o] (const juce::StringArray& a) { return juce::isPositiveAndBelow (o, a.size()) ? a[o] : juce::String(); };
     if (d == "kit")
     {
-        if (o >= userkits::firstUserKitId) { auto n = userkits::nameForId (o); return n.isNotEmpty() ? "Kit " + n : juce::String(); }
-        return o >= 1 && o <= DrumKit::sampleKitNumber() ? "Kit " + DrumKit::kitName (o) : juce::String();
+        auto n = o >= userkits::firstUserKitId ? userkits::nameForId (o) : juce::String();
+        return n.isNotEmpty() ? "Kit " + n : juce::String();
     }
     if (d == "groove")    return pick (grooveNames()) + " groove";
     if (d == "hats")      return "Hats: " + pick (hatStyleNames());
@@ -579,14 +579,13 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     Chooser chooser { taste, params.taste, paramsIn.decisions, decisions };
     const int sampleKey = a.file.getFullPathName().hashCode();
     decisions["sampleKey"] = sampleKey;
-    const bool drumsOn = params.drums != DrumsMode::none;
+    bool drumsOn = params.drums != DrumsMode::none;
 
     r->sampleRate = sr;
     r->params = params;
     r->sampleName = a.name;
 
-    // kit (the one cut from the sample's own drums competes once the stems exist)
-    const bool hasSampleKit = a.sampleKit != nullptr && a.sampleKit->numFound() >= 2;
+    // kit: only the user's own kits (BeatFlip has no built-in drum sounds)
     auto userKit = [userKits] (int id) -> const CustomKit*
     {
         if (userKits != nullptr)
@@ -594,26 +593,21 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                 if (k != nullptr && k->id == id && k->numVoices() > 0) return k.get();
         return nullptr;
     };
-    if (params.kit >= userkits::firstUserKitId)
-        r->kit = userKit (params.kit) != nullptr ? params.kit : 1;
-    else if (params.kit == DrumKit::sampleKitNumber())
-        r->kit = hasSampleKit ? params.kit : 1;
-    else if (params.kit > 0)
-        r->kit = juce::jlimit (1, DrumKit::numKits(), params.kit);
-    else
+    r->kit = 0;
+    if (params.kit >= userkits::firstUserKitId && userKit (params.kit) != nullptr)
+        r->kit = params.kit;
+    else if (userKits != nullptr)
     {
         std::vector<std::pair<int, float>> kits;
-        for (int k = 1; k <= DrumKit::numKits(); ++k) kits.push_back ({ k, 1.0f });
-        if (hasSampleKit) kits.push_back ({ DrumKit::sampleKitNumber(), 2.5f });
-        // the user's own kits: preferred, but many kits share a bounded weight
-        if (userKits != nullptr)
-        {
-            int n = 0;
-            for (auto& k : *userKits) if (k != nullptr && k->numVoices() >= 2) ++n;
-            for (auto& k : *userKits)
-                if (k != nullptr && k->numVoices() >= 2) kits.push_back ({ k->id, std::min (2.5f, 12.0f / (float) n) });
-        }
-        r->kit = chooser.choose ("kit", kits, params.drumSeed);
+        for (auto& k : *userKits)
+            if (k != nullptr && k->numVoices() > 0) kits.push_back ({ k->id, 1.0f });
+        if (! kits.empty())
+            r->kit = chooser.choose ("kit", kits, params.drumSeed);
+    }
+    if (drumsOn && r->kit == 0)
+    {
+        r->noKit = true;     // drums wanted, but there is no kit yet
+        drumsOn = false;
     }
     if (drumsOn) decisions["kit"] = r->kit;
     decisions["mode"] = (int) params.mode;
@@ -673,7 +667,8 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     int L = params.loopBars;
     if (L != 1 && L != 2 && L != 4)
-        L = chooser.choose ("loop", { { 1, 0.25f }, { 2, 0.5f }, { 4, 0.25f } }, params.seed);
+        L = params.mode == Mode::chops ? chooser.choose ("loop", { { 1, 0.25f }, { 2, 0.5f }, { 4, 0.25f } }, params.seed)
+                                       : chooser.choose ("loop", { { 1, 0.08f }, { 2, 0.37f }, { 4, 0.55f } }, params.seed);
     while (L > 1 && L > nBars / 2) L /= 2;
     L = std::max (1, std::min (L, nBars));
 
@@ -684,7 +679,11 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         structure = names[params.structure];
     else
     {
-        const int si = chooser.choose ("structure", { { 1, 0.3f }, { 2, 0.18f }, { 3, 0.16f }, { 4, 0.18f }, { 5, 0.1f }, { 6, 0.08f } }, params.seed);
+        // beat mode: forms that come back to their main loop (AABA, ABAB, AABB) sound like a song;
+        // four different loops in a row (ABCD) sound like random chopping
+        const int si = params.mode == Mode::chops
+            ? chooser.choose ("structure", { { 1, 0.3f }, { 2, 0.18f }, { 3, 0.16f }, { 4, 0.18f }, { 5, 0.1f }, { 6, 0.08f } }, params.seed)
+            : chooser.choose ("structure", { { 1, 0.2f }, { 2, 0.3f }, { 3, 0.25f }, { 4, 0.07f }, { 5, 0.17f }, { 6, 0.01f } }, params.seed);
         structure = names[si];
         if (totalBars == 16 && rng.nextFloat() < 0.5f)
             structure = structure.substring (0, 2);
@@ -696,10 +695,25 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     //==========================================================================
     // half-beat source positions
     const double period = 60.0 * sr / a.bpm;
+    // beats smoothed by a local linear fit over +-4 beats: keeps slow tempo drift, removes the
+    // per-beat jitter of the attack-snapped grid (which made every half-beat play at its own speed)
+    std::vector<double> grid ((size_t) numBeats);
+    for (int b = 0; b < numBeats; ++b)
+    {
+        const int k0 = std::max (0, b - 4), k1 = std::min (numBeats - 1, b + 4);
+        double sx = 0, sy = 0, sxx = 0, sxy = 0;
+        const int m = k1 - k0 + 1;
+        for (int k = k0; k <= k1; ++k) { sx += k; sy += a.beats[(size_t) k]; sxx += (double) k * k; sxy += k * a.beats[(size_t) k]; }
+        const double den = m * sxx - sx * sx;
+        const double slope = den > 0 ? (m * sxy - sx * sy) / den : period;
+        grid[(size_t) b] = den > 0 ? (sy + slope * (b * m - sx)) / m : a.beats[(size_t) b];
+    }
+    for (int b = 1; b < numBeats; ++b)
+        grid[(size_t) b] = std::max (grid[(size_t) b], grid[(size_t) b - 1] + 0.25 * period);
     auto beatPos = [&] (int b) -> double
     {
-        if (b < numBeats) return a.beats[(size_t) b];
-        return a.beats.back() + (b - numBeats + 1) * period;
+        if (b < numBeats) return grid[(size_t) b];
+        return grid.back() + (b - numBeats + 1) * period;
     };
     auto srcPos = [&] (int hb) -> double
     {
@@ -730,11 +744,39 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     std::sort (sortedE.begin(), sortedE.end());
     const float medianE = std::max (1.0e-6f, sortedE[sortedE.size() / 2]);
 
+    // phrase grid: harmonic changes cluster on every 4th bar boundary; find which one
+    int phraseOffset = 0;
+    {
+        auto barChroma = [&] (int b)
+        {
+            std::array<float, 12> c {};
+            for (int k = 0; k < 4; ++k)
+                for (size_t j = 0; j < 12; ++j) c[j] += a.beatChroma[(size_t) std::min (numBeats - 1, a.barBeat[(size_t) b] + k)][j];
+            return c;
+        };
+        std::array<float, 4> novelty {};
+        std::array<int, 4> count {};
+        for (int b = 1; b < nBars; ++b)
+        {
+            novelty[(size_t) (b % 4)] += 1.0f - cosineSim (barChroma (b - 1), barChroma (b));
+            ++count[(size_t) (b % 4)];
+        }
+        float best = -1;
+        for (int o = 0; o < 4; ++o)
+        {
+            const float v = count[(size_t) o] > 0 ? novelty[(size_t) o] / (float) count[(size_t) o] : 0.0f;
+            if (v > best) { best = v; phraseOffset = o; }
+        }
+    }
+    const int phraseStep = params.mode == Mode::beat ? std::min (L, 4) : 1;
+
     std::vector<Segment> segs;
-    for (int pass = 0; pass < 2 && segs.empty(); ++pass)
+    for (int pass = 0; pass < 3 && segs.empty(); ++pass)
     {
         for (int s = 0; s + L <= nBars; ++s)
         {
+            // beat mode: loops start where musical phrases start (pass 2 drops the rule)
+            if (pass < 2 && phraseStep > 1 && ((s - phraseOffset) % phraseStep + phraseStep) % phraseStep != 0) continue;
             bool quiet = false;
             float e = 0;
             for (int b = s; b < s + L; ++b)
@@ -916,7 +958,8 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
             if (params.variation > 0 && ((j + 1) % params.variation == 0 || (lastOfSection && sec.numBars >= 4)))
             {
                 auto* t = &timeline[(size_t) (g * 8)];
-                const float x = rng.nextFloat();
+                float x = rng.nextFloat();
+                if (params.mode == Mode::beat) x = x < 0.45f ? 0.55f : 1.0f;   // only a short break, or nothing
                 if (x < 0.30f)      { t[6] = t[4]; t[7] = t[5]; }
                 else if (x < 0.50f) { t[5] = t[4]; t[6] = t[4]; t[7] = t[4]; }
                 else if (x < 0.65f) { t[6].hb = -1; t[7].hb = -1; }
@@ -954,6 +997,32 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         {
             const auto& slot = timeline[(size_t) i];
             if (slot.hb < 0) continue;
+
+            if (slot.fx == fxNone)
+            {
+                // a run of consecutive source half-beats: one read at one constant speed
+                int j = i;
+                while (j + 1 < totalSlots && continuous (timeline[(size_t) j], timeline[(size_t) j + 1])) ++j;
+                const int start = slotStart (i);
+                const int len = slotStart (j + 1) - start;
+                const double s0 = srcPos (slot.hb), s1 = srcPos (timeline[(size_t) j].hb + 1);
+                const double rate = juce::jlimit (0.5, 2.0, (s1 - s0) / std::max (1, len));
+                const int fin = fadeIn, fout = tail;
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const float* src = srcBuf.getReadPointer (ch);
+                    float* dst = sample.getWritePointer (ch);
+                    for (int n = 0; n < len + fout; ++n)
+                    {
+                        float g = 1.0f;
+                        if (n < fin) g *= 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) n / (float) fin);
+                        if (n >= len) g *= 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) (n - len) / (float) fout);
+                        dst[wrap (start + n)] += g * hermite (src, srcLen, s0 + n * rate);
+                    }
+                }
+                i = j;
+                continue;
+            }
             const bool prevCont = i > 0 && continuous (timeline[(size_t) i - 1], slot);
             const bool nextCont = i + 1 < totalSlots && continuous (slot, timeline[(size_t) i + 1]);
             const int start = slotStart (i);
@@ -1046,8 +1115,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     if (drumsOn)
     {
-        auto* custom = userKit (r->kit);
-        DrumKit kit = custom != nullptr ? DrumKit (*custom, sr) : DrumKit (r->kit, sr, a.sampleKit.get());
+        DrumKit kit (*userKit (r->kit), sr);
 
         Groove gtype = params.groove;
         if (gtype == Groove::autoPick || gtype == Groove::numGrooves)

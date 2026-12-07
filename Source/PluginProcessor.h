@@ -95,6 +95,8 @@ public:
     double getPreviewLength() const;
 
     // global settings
+    bool getProMode() { return settings().getBoolValue ("proMode", false); }
+    void setProMode (bool b) { settings().setValue ("proMode", b); }
     double getMinBpm() const noexcept { return minBpm; }
     void setMinBpm (double);
 
@@ -173,13 +175,15 @@ private:
     static juce::uint32 newSeed();
 
     juce::AudioFormatManager formats;
-    juce::ThreadPool pool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("BeatFlip worker") };
-    juce::ThreadPool sepPool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("BeatFlip separation") };
+    juce::ThreadPool pool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("BeatFlip worker")
+                                                  .withDesiredThreadPriority (juce::Thread::Priority::low) };
+    juce::ThreadPool sepPool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("BeatFlip separation")
+                                                     .withDesiredThreadPriority (juce::Thread::Priority::background) };
     std::atomic<int> sepJob { 0 };
     StemState stemState = StemState::off;
     std::atomic<float> stemProgress { 0.0f };
     juce::String stemMessage;
-    bool autoSeparate = true;
+    bool autoSeparate = false;
     DownloadListener downloadListener { *this };
     std::unique_ptr<juce::URL::DownloadTask> download;
     juce::File downloadTemp;

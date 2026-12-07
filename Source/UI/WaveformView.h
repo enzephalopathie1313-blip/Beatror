@@ -18,6 +18,8 @@ struct Peaks
 class WaveformView : public juce::Component
 {
 public:
+    WaveformView();
+    void resized() override { placePlayhead(); }
     void setSource (std::shared_ptr<const bf::Analysis>);
     void setRender (std::shared_ptr<const bf::Render>, bf::Stem);
     void setPlayhead (double samplePos);
@@ -32,6 +34,20 @@ public:
 private:
     const juce::AudioBuffer<float>* currentBuffer() const;
     void seekFrom (const juce::MouseEvent&);
+    void placePlayhead();
+
+    /** The playhead is its own little component: moving it repaints a few pixels, while the
+        waveform underneath stays a cached image (it used to be redrawn 30 times a second). */
+    struct PlayheadLine : juce::Component
+    {
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (theme::text.withAlpha (0.12f));
+            g.fillRect (0, 0, getWidth() - 2, getHeight());
+            g.setColour (theme::text);
+            g.fillRect (getWidth() - 2, 0, 2, getHeight());
+        }
+    } playheadLine;
 
     std::shared_ptr<const bf::Analysis> analysis;
     std::shared_ptr<const bf::Render> render;

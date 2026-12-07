@@ -136,6 +136,10 @@ private:
     void likeCurrent();
     void rebuildKitBox();
     void showKits (bool);
+    void setProMode (bool);
+    void addMyKit();
+    bool proMode = false;
+    bool shownNoKitHelp = false;
 
     BeatFlipProcessor& proc;
     theme::LookAndFeel lnf;
@@ -149,7 +153,7 @@ private:
 
     IconButton toStart { IconButton::Icon::toStart }, prevBtn { IconButton::Icon::prev },
                playBtn { IconButton::Icon::play }, nextBtn { IconButton::Icon::next }, toEnd { IconButton::Icon::toEnd };
-    juce::TextButton loopBtn { "Loop" }, syncBtn { "Sync" }, liveBtn { "Live" };
+    juce::TextButton loopBtn { "Loop" }, syncBtn { "Sync" }, liveBtn { "Live" }, proBtn { "Pro" };
     juce::Label outLabel { {}, "OUT" }, outValue, drumLabel { {}, "DRUMS" }, drumValue;
     juce::Slider outSlider, drumSlider;
 
@@ -187,7 +191,7 @@ private:
     juce::uint32 rerenderAt = 0;
     int devTicks = -1;
     int seenKitsVersion = -1;
-    static constexpr int manageKitsItem = 2000000;
+    static constexpr int manageKitsItem = 2000000, addKitItem = 2000001;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatFlipEditor)
 };

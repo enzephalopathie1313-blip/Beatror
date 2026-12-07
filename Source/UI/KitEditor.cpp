@@ -61,7 +61,7 @@ void KitEditor::VoiceRow::paint (juce::Graphics& g)
     const int n = kit != nullptr ? (int) kit->sounds[(size_t) voice].size() : 0;
     g.setFont (theme::mono (10.0f));
     g.setColour (theme::dim);
-    g.drawText (n == 0 ? juce::String ("synth fallback") : juce::String (n) + (n == 1 ? " sound" : " sounds  RR"),
+    g.drawText (n == 0 ? juce::String ("empty (silent)") : juce::String (n) + (n == 1 ? " sound" : " sounds  RR"),
                 label.withTrimmedLeft (10).withTrimmedTop (label.getHeight() / 2 + 2), juce::Justification::topLeft);
 
     // the variations as small waveforms

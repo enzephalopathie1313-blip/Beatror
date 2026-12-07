@@ -7,6 +7,17 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#if defined (_WIN32)
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#elif defined (__APPLE__)
+ #include <pthread.h>
+ #include <pthread/qos.h>
+#else
+ #include <sys/resource.h>
+#endif
 
 namespace bfdemucs
 {
@@ -18,6 +29,18 @@ struct Model
 
 namespace
 {
+    /** Separation is background work: let the DAW's audio and UI threads always win. */
+    void lowerThisThreadsPriority()
+    {
+       #if defined (_WIN32)
+        SetThreadPriority (GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+       #elif defined (__APPLE__)
+        pthread_set_qos_class_self_np (QOS_CLASS_UTILITY, 0);
+       #else
+        setpriority (PRIO_PROCESS, 0, 15);
+       #endif
+    }
+
     struct Cancelled {};
 }
 
@@ -102,6 +125,7 @@ bool separate (const Model& model, const float* left, const float* right, int nu
     {
         threads.emplace_back ([&, i]
         {
+            lowerThisThreadsPriority();
             try
             {
                 demucscpp::ProgressCallback cb = [&, i] (float p, const std::string&)
