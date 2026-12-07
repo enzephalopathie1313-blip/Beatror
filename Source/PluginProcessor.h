@@ -97,6 +97,8 @@ public:
     // global settings
     bool getProMode() { return settings().getBoolValue ("proMode", false); }
     void setProMode (bool b) { settings().setValue ("proMode", b); }
+    double getUiScale() { return settings().getDoubleValue ("uiScale", 1.0); }
+    void setUiScale (double s) { if (std::abs (s - getUiScale()) > 0.001) settings().setValue ("uiScale", s); }
     double getMinBpm() const noexcept { return minBpm; }
     void setMinBpm (double);
 

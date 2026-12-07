@@ -1,3 +1,4 @@
+#include <iostream>
 #include "PluginEditor.h"
 #include "Engine/Generator.h"
 #include "Engine/DrumSynth.h"
@@ -789,7 +790,15 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     seenParamsVersion = proc.getParamsVersion();
     proc.addChangeListener (this);
     refreshFromProcessor();
-    setSize (editorW, editorH);
+    // resizable: the whole interface scales with the window (fixed proportions, 60 % to 200 %)
+    const double scale = juce::jlimit (0.6, 2.0, proc.getUiScale());   // read before the limits resize the window
+   #if BEATFLIP_DEV_HOOKS
+    std::cerr << "restoring scale " << scale << "\n";
+   #endif
+    setResizable (true, true);
+    setResizeLimits (editorW * 6 / 10, editorH * 6 / 10, editorW * 2, editorH * 2);
+    if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) editorW / (double) editorH);
+    setSize (juce::roundToInt (editorW * scale), juce::roundToInt (editorH * scale));
     startTimerHz (30);
     setProMode (proc.getProMode());
 
@@ -1008,6 +1017,7 @@ void BeatFlipEditor::timerCallback()
         }
         else if (proc.getRender() != nullptr && ++devTicks > 25)
         {
+            std::cerr << "editor size " << getWidth() << "x" << getHeight() << " saved scale " << proc.getUiScale() << "\n";
             auto img = createComponentSnapshot (getLocalBounds(), true, 2.0f);
             juce::File f (snap);
             f.deleteFile();
@@ -1160,6 +1170,7 @@ void BeatFlipEditor::showKits (bool show)
 void BeatFlipEditor::paint (juce::Graphics& g)
 {
     g.fillAll (theme::bg);
+    g.addTransform (juce::AffineTransform::scale (uiScale));
     theme::drawModule (g, engineModule, "01 // ENGINE", theme::accent);
     if (! kitEditor.isVisible() && proMode)
         theme::drawModule (g, labModule, "02 // LAB - EXPERIMENTAL", theme::accent2);
@@ -1168,17 +1179,28 @@ void BeatFlipEditor::paint (juce::Graphics& g)
     if (dropHover)
     {
         g.setColour (theme::accent.withAlpha (0.10f));
-        g.fillRect (getLocalBounds());
+        g.fillRect (juce::Rectangle<int> (editorW, editorH));
         g.setColour (theme::accent);
-        g.drawRect (getLocalBounds(), 3);
+        g.drawRect (juce::Rectangle<int> (editorW, editorH), 3);
     }
 }
 
 void BeatFlipEditor::resized()
 {
+    // lay everything out at the design size, then scale every child to the window
+    uiScale = (float) getWidth() / (float) editorW;
+    layout();
+    for (auto* c : getChildren())
+        if (dynamic_cast<juce::ResizableCornerComponent*> (c) == nullptr)
+            c->setTransform (juce::AffineTransform::scale (uiScale));
+    proc.setUiScale (uiScale);
+}
+
+void BeatFlipEditor::layout()
+{
     const int pad = 14;
     const int rightW = 290;
-    auto all = getLocalBounds().reduced (pad);
+    auto all = juce::Rectangle<int> (editorW, editorH).reduced (pad);
     auto right = all.removeFromRight (rightW);
     all.removeFromRight (pad);
     auto left = all;

@@ -139,6 +139,8 @@ private:
     void setProMode (bool);
     void addMyKit();
     bool proMode = false;
+    float uiScale = 1.0f;
+    void layout();
     bool shownNoKitHelp = false;
 
     BeatFlipProcessor& proc;
