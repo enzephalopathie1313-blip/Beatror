@@ -28,7 +28,7 @@ VST3-плагин для FL Studio (Windows/macOS): загружаешь сем�
 ```bat
 git clone <этот репозиторий> beatflip
 cd beatflip
-cmake -B build -G "Visual Studio 17 2022" -A x64
+cmake -B build -A x64
 cmake --build build --config Release --target BeatFlip_VST3
 ```
 JUCE 8.0.9 скачивается автоматически. Результат: `build\BeatFlip_artefacts\Release\VST3\BeatFlip.vst3`.
