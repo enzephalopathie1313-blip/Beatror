@@ -6,10 +6,29 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <map>
 #include <vector>
 
 namespace bf
 {
+
+//==============================================================================
+/** AI-separated stems of a sample (stereo, same rate and length as Analysis::audio). */
+struct StemSet
+{
+    enum Index { drums = 0, bass, other, vocals, numStems };
+    std::array<juce::AudioBuffer<float>, numStems> stems;
+    double sampleRate = 44100.0;
+    static juce::String name (int i) { const char* n[] = { "drums", "bass", "other", "vocals" }; return n[i]; }
+};
+
+/** Drum one-shots cut from the sample's own drum stem (empty buffer = not found). */
+struct SampleKitSounds
+{
+    std::array<juce::AudioBuffer<float>, 5> sounds;   // kick, snare, hatClosed, hatOpen, rim (mono)
+    double sampleRate = 44100.0;
+    int numFound() const { int n = 0; for (auto& s : sounds) if (s.getNumSamples() > 0) ++n; return n; }
+};
 
 //==============================================================================
 /** Result of analysing a loaded sample: audio at the engine rate plus beat grid and features. */
@@ -28,7 +47,10 @@ struct Analysis
     // per-beat features
     std::vector<std::array<float, 12>> beatChroma;
     std::vector<float> beatEnergy;    // RMS
-    std::vector<float> beatDrumness;  // normalised low-band onset strength (kick presence)
+    std::vector<float> beatDrumness;  // how much the sample already has drums on this beat (0..~1.5)
+
+    std::shared_ptr<const StemSet> stems;              // null until separated
+    std::shared_ptr<const SampleKitSounds> sampleKit;  // null until separated
 
     int numBars() const noexcept { return (int) barBeat.size(); }
 };
@@ -37,6 +59,8 @@ struct Analysis
 enum class Mode      { beat = 0, chops = 1 };
 enum class DrumsMode { kit = 0, breakbeat = 1, none = 2 };
 enum class Groove    { autoPick = 0, straight, swing, lazy, drunk, numGrooves };
+/** Which part of the sample is used (needs AI stems for anything but full). */
+enum class Source    { autoPick = 0, full, noDrums, melody, vocals, numSources };
 
 /** Experimental processing. Every value is 0..1 (0 = off). */
 struct Lab
@@ -64,6 +88,8 @@ struct GenParams
     bool stereo = true;
     int swing = 0;          // 0 = groove default, otherwise percent 50..66
     Groove groove = Groove::autoPick;
+    Source source = Source::autoPick;
+    float taste = 0.5f;     // how strongly learned preferences steer the automatic choices
     bool lowCut = true;     // high-pass the sample under the drums
     bool ducking = true;    // duck the sample with the kick
     Lab lab;
@@ -71,6 +97,11 @@ struct GenParams
     juce::uint32 seed = 1;        // sample arrangement
     juce::uint32 drumSeed = 1;    // drum programming
     std::vector<int> avoidBars;   // source bars used by recent generations (novelty)
+
+    /** Automatic choices the generator made (name -> option). Filled by the generator; when a
+        stored beat is recalled they are replayed, so the result does not depend on the taste
+        profile at recall time. */
+    std::map<juce::String, int> decisions;
 
     juce::var toVar() const;
     static GenParams fromVar (const juce::var&);
@@ -127,6 +158,7 @@ struct Render
     std::vector<DrumEvent> drumEvents;
     std::vector<int> usedSegmentBars;      // source bars of the section loops
     int numFxSlots = 0;                    // slots changed by the lab
+    juce::String sourceName;               // "Full", "No drums", ...
 
     juce::String sampleName;
 

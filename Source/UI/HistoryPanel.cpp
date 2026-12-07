@@ -213,14 +213,14 @@ void HistoryPanel::listBoxItemClicked (int rowIndex, const juce::MouseEvent& ev)
         m.addItem (2, "Delete from history");
         m.showMenuAsync (juce::PopupMenu::Options(), [this, id = entry.id] (int r)
         {
-            if (r == 1) proc.history.toggleFavourite (id);
-            if (r == 2) proc.history.remove (id);
+            if (r == 1) proc.toggleFavourite (id);
+            if (r == 2) proc.deleteEntry (id);
         });
         return;
     }
 
     if (ev.x < 28)
-        proc.history.toggleFavourite (entry.id);
+        proc.toggleFavourite (entry.id);
     else
         proc.recall (entry);
 }

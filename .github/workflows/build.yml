@@ -13,12 +13,22 @@ jobs:
         run: cmake -B build -G "Visual Studio 17 2022" -A x64
       - name: Build
         run: cmake --build build --config Release --target BeatFlip_VST3 BeatFlip_Standalone --parallel
+      - name: Bundle the AI separation model (Demucs v4 htdemucs, MIT)
+        shell: bash
+        run: |
+          MODEL=ggml-model-htdemucs-4s-f16.bin
+          curl -sSL --retry 3 -o "$MODEL" "https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/$MODEL"
+          test $(stat -c %s "$MODEL") -gt 80000000
+          mkdir -p build/BeatFlip_artefacts/Release/VST3/BeatFlip.vst3/Contents/Resources
+          cp "$MODEL" build/BeatFlip_artefacts/Release/VST3/BeatFlip.vst3/Contents/Resources/
+          cp "$MODEL" build/BeatFlip_artefacts/Release/Standalone/
       - uses: actions/upload-artifact@v4
         with:
           name: BeatFlip-Windows-VST3
           path: |
             build/BeatFlip_artefacts/Release/VST3/BeatFlip.vst3
             build/BeatFlip_artefacts/Release/Standalone/BeatFlip.exe
+            build/BeatFlip_artefacts/Release/Standalone/ggml-model-htdemucs-4s-f16.bin
 
   macos:
     runs-on: macos-latest
@@ -28,6 +38,14 @@ jobs:
         run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
       - name: Build
         run: cmake --build build --config Release --target BeatFlip_VST3 BeatFlip_AU -- -quiet
+      - name: Bundle the AI separation model (Demucs v4 htdemucs, MIT)
+        run: |
+          MODEL=ggml-model-htdemucs-4s-f16.bin
+          curl -sSL --retry 3 -o "$MODEL" "https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/$MODEL"
+          for b in build/BeatFlip_artefacts/Release/VST3/BeatFlip.vst3 build/BeatFlip_artefacts/Release/AU/BeatFlip.component; do
+            mkdir -p "$b/Contents/Resources" && cp "$MODEL" "$b/Contents/Resources/"
+            codesign --force --deep -s - "$b"
+          done
       - name: Zip
         run: cd build/BeatFlip_artefacts/Release && zip -qr ../../../BeatFlip-macOS.zip VST3 AU
       - uses: actions/upload-artifact@v4

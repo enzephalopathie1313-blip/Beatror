@@ -18,9 +18,12 @@ struct DrumHit
 class DrumKit
 {
 public:
-    DrumKit (int kitNumber, double sampleRate);
+    /** kitNumber 1..numKits() = synthesised kits, sampleKitNumber() = one-shots cut from the
+        sample's own drum stem (voices it lacks fall back to kit 1). */
+    DrumKit (int kitNumber, double sampleRate, const SampleKitSounds* fromSample = nullptr);
 
     static int numKits();
+    static int sampleKitNumber() { return numKits() + 1; }
     static juce::String kitName (int kitNumber);
 
     const juce::AudioBuffer<float>& sound (int voice) const { return sounds[(size_t) voice]; }

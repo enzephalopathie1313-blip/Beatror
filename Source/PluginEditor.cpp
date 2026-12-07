@@ -1,10 +1,11 @@
 #include "PluginEditor.h"
 #include "Engine/Generator.h"
 #include "Engine/DrumSynth.h"
+#include "Engine/Separator.h"
 
 namespace
 {
-    constexpr int editorW = 1240, editorH = 808;
+    constexpr int editorW = 1320, editorH = 808;
 
     const juce::StringArray audioExtensions { ".wav", ".mp3", ".aif", ".aiff", ".flac", ".ogg" };
 
@@ -68,7 +69,10 @@ namespace
             range.setSelectedId ((int) proc.getMinBpm(), juce::dontSendNotification);
             range.onChange = [this] { proc.setMinBpm (range.getSelectedId()); };
 
-            for (auto* t : { &lowCut, &duck }) addAndMakeVisible (*t);
+            for (auto* t : { &lowCut, &duck, &autoSep }) addAndMakeVisible (*t);
+            autoSep.setButtonText ("Separate AI stems automatically");
+            autoSep.setToggleState (proc.getAutoSeparate(), juce::dontSendNotification);
+            autoSep.onClick = [this] { proc.setAutoSeparate (autoSep.getToggleState()); };
             lowCut.setButtonText ("Cut sample lows under the drums");
             duck.setButtonText ("Duck sample under the kick");
             lowCut.setToggleState (proc.params.lowCut, juce::dontSendNotification);
@@ -101,7 +105,7 @@ namespace
             note.setFont (theme::mono (11.0f));
             note.setColour (juce::Label::textColourId, theme::dim);
             addAndMakeVisible (note);
-            setSize (440, 246);
+            setSize (440, 274);
         }
 
         void paint (juce::Graphics& g) override { g.fillAll (theme::panel); }
@@ -120,6 +124,7 @@ namespace
             row (rangeL, range);
             lowCut.setBounds (r.removeFromTop (26));
             duck.setBounds (r.removeFromTop (26));
+            autoSep.setBounds (r.removeFromTop (26));
             r.removeFromTop (8);
             row (folderL, folder);
             note.setBounds (r.removeFromTop (20));
@@ -129,7 +134,7 @@ namespace
         BeatFlipProcessor& proc;
         juce::Label swingL, rangeL, folderL, note;
         juce::ComboBox swing, range;
-        juce::ToggleButton lowCut, duck;
+        juce::ToggleButton lowCut, duck, autoSep;
         juce::TextButton folder;
         std::unique_ptr<juce::FileChooser> chooser;
     };
@@ -158,6 +163,27 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
         case Icon::next:    p.addTriangle (cx - s * 0.6f, cy - s, cx - s * 0.6f, cy + s, cx + s * 0.8f, cy); break;
         case Icon::toStart: p.addRectangle (cx - s, cy - s, 2.0f, s * 2); p.addTriangle (cx + s * 0.8f, cy - s, cx + s * 0.8f, cy + s, cx - s * 0.6f, cy); break;
         case Icon::toEnd:   p.addRectangle (cx + s - 2.0f, cy - s, 2.0f, s * 2); p.addTriangle (cx - s * 0.8f, cy - s, cx - s * 0.8f, cy + s, cx + s * 0.6f, cy); break;
+        case Icon::heart:
+        {
+            const float h = s * 1.1f;
+            p.startNewSubPath (cx, cy + h);
+            p.cubicTo (cx - h * 2.0f, cy - h * 0.2f, cx - h * 0.9f, cy - h * 1.6f, cx, cy - h * 0.55f);
+            p.cubicTo (cx + h * 0.9f, cy - h * 1.6f, cx + h * 2.0f, cy - h * 0.2f, cx, cy + h);
+            p.closeSubPath();
+            g.setColour (filled ? theme::accent2 : theme::text);
+            if (filled) g.fillPath (p);
+            else g.strokePath (p, juce::PathStrokeType (1.6f));
+            return;
+        }
+        case Icon::cross:
+        {
+            const float c = s * 0.85f;
+            p.startNewSubPath (cx - c, cy - c); p.lineTo (cx + c, cy + c);
+            p.startNewSubPath (cx + c, cy - c); p.lineTo (cx - c, cy + c);
+            g.setColour (theme::text);
+            g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::mitered, juce::PathStrokeType::square));
+            return;
+        }
     }
     g.setColour (primary ? theme::bg : theme::text);
     g.fillPath (p);
@@ -223,6 +249,157 @@ void StemButton::mouseUp (const juce::MouseEvent&)
 }
 
 //==============================================================================
+void StemsBadge::paint (juce::Graphics& g)
+{
+    using S = BeatFlipProcessor::StemState;
+    const auto st = proc.getStemState();
+    const bool hasSample = proc.getAnalysis() != nullptr;
+    auto r = getLocalBounds().toFloat().reduced (0.5f);
+
+    const bool ready = st == S::ready;
+    const bool working = st == S::separating || st == S::downloading || st == S::loadingCache;
+    auto base = ready ? theme::accent.withAlpha (0.14f) : theme::panel2;
+    if (isMouseOver() && hasSample) base = base.brighter (0.08f);
+    g.setColour (base);
+    g.fillRoundedRectangle (r, 3.0f);
+
+    if (working && st != S::loadingCache)
+    {
+        g.setColour (theme::accent2.withAlpha (0.35f));
+        g.fillRoundedRectangle (r.withWidth (r.getWidth() * juce::jlimit (0.0f, 1.0f, proc.getStemProgress())), 3.0f);
+    }
+    g.setColour (ready ? theme::accent : (st == S::failed ? theme::accent2 : theme::outline.brighter (0.15f)));
+    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+
+    juce::String text;
+    switch (st)
+    {
+        case S::ready:        text = "AI STEMS ON"; break;
+        case S::separating:   text = "SPLIT " + juce::String (juce::roundToInt (proc.getStemProgress() * 100)) + "%"; break;
+        case S::downloading:  text = "MODEL " + juce::String (juce::roundToInt (proc.getStemProgress() * 100)) + "%"; break;
+        case S::loadingCache: text = "AI STEMS ..."; break;
+        case S::noModel:      text = "GET AI MODEL"; break;
+        case S::failed:       text = "AI STEMS: RETRY"; break;
+        case S::off:
+        default:              text = hasSample ? "SPLIT STEMS" : "AI STEMS"; break;
+    }
+    g.setFont (theme::mono (11.5f, true));
+    g.setColour (ready ? theme::accent : (hasSample ? theme::text : theme::dim));
+    auto tr = getLocalBounds().reduced (8, 0);
+    // status dot
+    auto dot = tr.removeFromLeft (8).toFloat().withSizeKeepingCentre (7.0f, 7.0f);
+    g.setColour (ready ? theme::accent : (working ? theme::accent2 : theme::outline.brighter (0.3f)));
+    g.fillEllipse (dot);
+    tr.removeFromLeft (6);
+    g.setColour (ready ? theme::accent : (hasSample ? theme::text : theme::dim));
+    g.drawText (text, tr, juce::Justification::centredLeft, true);
+}
+
+void StemsBadge::mouseUp (const juce::MouseEvent& e)
+{
+    using S = BeatFlipProcessor::StemState;
+    if (! getLocalBounds().contains (e.getPosition()) || proc.getAnalysis() == nullptr) return;
+    switch (proc.getStemState())
+    {
+        case S::separating:
+        case S::downloading:
+            proc.cancelSeparation();
+            break;
+        case S::noModel:
+        {
+            auto* proc_ = &proc;
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "AI stem separation",
+                "BeatFlip separates the sample into drums, bass, melody and vocals with Demucs v4 (MIT licence, runs offline on the CPU).\n\n"
+                "The model (84 MB) is not installed. Download it now from huggingface.co?\n\n"
+                "It is saved to:\n" + bf::separator::userModelFile().getParentDirectory().getFullPathName(),
+                "Download", "Cancel", nullptr,
+                juce::ModalCallbackFunction::create ([proc_] (int result) { if (result == 1) proc_->downloadModel(); }));
+            break;
+        }
+        case S::ready:
+        case S::loadingCache:
+            break;
+        case S::off:
+        case S::failed:
+        default:
+            proc.startSeparation();
+            break;
+    }
+}
+
+//==============================================================================
+TastePanel::TastePanel (BeatFlipProcessor& p) : proc (p)
+{
+    addAndMakeVisible (amount);
+    amount.setSliderStyle (juce::Slider::LinearHorizontal);
+    amount.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    amount.setRange (0.0, 100.0, 1.0);
+    amount.setColour (juce::Slider::rotarySliderFillColourId, theme::accent2);
+    amount.setTooltip ("How strongly your learned taste steers the automatic choices (0 = ignore it)");
+    amount.onValueChange = [this]
+    {
+        amountValue.setText (juce::String ((int) amount.getValue()) + "%", juce::dontSendNotification);
+        if (onAmountChanged) onAmountChanged();
+    };
+    for (auto* l : { &amountLabel, &amountValue })
+    {
+        addAndMakeVisible (*l);
+        l->setFont (theme::mono (11.0f, true));
+        l->setColour (juce::Label::textColourId, theme::dim);
+    }
+    amountValue.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (resetBtn);
+    resetBtn.setTooltip ("Forget everything learned");
+    resetBtn.onClick = [this]
+    {
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Reset taste", "Forget everything BeatFlip has learned about your taste?",
+                                            "Reset", "Cancel", this,
+                                            juce::ModalCallbackFunction::create ([this] (int r) { if (r == 1) proc.resetTaste(); }));
+    };
+}
+
+void TastePanel::refresh() { repaint(); }
+
+void TastePanel::resized()
+{
+    auto r = getLocalBounds().withTrimmedTop (8).reduced (12, 12);
+    auto top = r.removeFromTop (22);
+    amountLabel.setBounds (top.removeFromLeft (52));
+    amountValue.setBounds (top.removeFromRight (40));
+    amount.setBounds (top);
+    resetBtn.setBounds (getLocalBounds().reduced (12, 10).removeFromBottom (24).removeFromRight (70));
+}
+
+void TastePanel::paint (juce::Graphics& g)
+{
+    theme::drawModule (g, getLocalBounds().withTrimmedTop (8), "06 // TASTE", theme::accent2);
+    auto r = getLocalBounds().withTrimmedTop (8).reduced (12, 12);
+    r.removeFromTop (28);
+    const auto& t = proc.getTaste();
+    const auto ins = t.insights (4);
+
+    g.setFont (theme::mono (11.0f));
+    if (ins.empty())
+    {
+        g.setColour (theme::dim);
+        g.drawFittedText (t.getNumSignals() == 0 ? "LEARNS FROM STARS, DRAGS INTO FL,\nNOPE, SKIPS AND RE-ROLLS."
+                                                 : "NOT SURE YET. KEEP RATING.",
+                          r.removeFromTop (34), juce::Justification::topLeft, 2);
+    }
+    for (auto& i : ins)
+    {
+        auto line = r.removeFromTop (17);
+        g.setColour (i.score > 0 ? theme::accent : theme::accent2);
+        g.drawText (i.score > 0 ? "+" : "-", line.removeFromLeft (14), juce::Justification::centredLeft);
+        g.setColour (theme::text);
+        g.drawText (i.text.toUpperCase(), line, juce::Justification::centredLeft, true);
+    }
+    g.setColour (theme::dim);
+    g.setFont (theme::mono (10.5f));
+    g.drawText (juce::String (t.getNumSignals()) + " SIGNALS", getLocalBounds().reduced (12, 10).removeFromBottom (24), juce::Justification::centredLeft);
+}
+
+//==============================================================================
 Knob::Knob (const juce::String& n, juce::Colour c) : name (n), colour (c)
 {
     addAndMakeVisible (slider);
@@ -268,7 +445,7 @@ void Logo::paint (juce::Graphics& g)
     g.drawText ("BEATFLIP", top, juce::Justification::centredLeft);
     g.setColour (theme::dim);
     g.setFont (theme::mono (10.0f));
-    g.drawText ("SAMPLE > BEAT  //  LAB 0.2", r.withTrimmedLeft (7), juce::Justification::topLeft);
+    g.drawText ("SAMPLE > BEAT  //  AI 0.3", r.withTrimmedLeft (7), juce::Justification::topLeft);
 }
 
 void LcdDisplay::paint (juce::Graphics& g)
@@ -290,7 +467,7 @@ void LcdDisplay::paint (juce::Graphics& g)
            + (rnd->params.drums == bf::DrumsMode::none ? juce::String ("NO DRUMS")
                                                        : "KIT " + juce::String (rnd->kit).paddedLeft ('0', 2) + " " + bf::DrumKit::kitName (rnd->kit).toUpperCase()
                                                          + "   GROOVE " + rnd->grooveName.toUpperCase());
-        l3 = "FORM " + rnd->structure + "   CHOPS " + juce::String ((int) rnd->chopList.size())
+        l3 = "FORM " + rnd->structure + "   SRC " + rnd->sourceName.toUpperCase() + "   CHOPS " + juce::String ((int) rnd->chopList.size())
            + "   FX " + juce::String (rnd->numFxSlots)
            + "   SEED " + seedText (rnd->params.seed) + "/" + seedText (rnd->params.drumSeed);
     }
@@ -324,7 +501,7 @@ void LcdDisplay::paint (juce::Graphics& g)
 
 //==============================================================================
 BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
-    : AudioProcessorEditor (p), proc (p), lcd (p), historyPanel (p)
+    : AudioProcessorEditor (p), proc (p), lcd (p), stemsBadge (p), historyPanel (p), tastePanel (p)
 {
     setLookAndFeel (&lnf);
     setWantsKeyboardFocus (true);
@@ -338,6 +515,12 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     modeChops.onClick = [this] { proc.params.mode = bf::Mode::chops; paramsEdited(); };
 
     addAndMakeVisible (lcd);
+    addAndMakeVisible (likeBtn);
+    addAndMakeVisible (nopeBtn);
+    likeBtn.setTooltip ("Like: star this beat. BeatFlip learns from it  (L)");
+    nopeBtn.setTooltip ("Nope: not my taste, make the next one  (N)");
+    likeBtn.onClick = [this] { likeCurrent(); };
+    nopeBtn.onClick = [this] { if (proc.getBusy() == BeatFlipProcessor::Busy::idle) proc.nope(); };
     addAndMakeVisible (settingsBtn);
     addAndMakeVisible (libraryBtn);
     settingsBtn.onClick = [this] { showSettings(); };
@@ -415,6 +598,9 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     addAndMakeVisible (fileLabel);
     fileLabel.setFont (theme::mono (12.5f));
     fileLabel.setMinimumHorizontalScale (0.7f);
+    addAndMakeVisible (stemsBadge);
+    stemsBadge.setTooltip ("AI stem separation (Demucs v4): use the sample without its drums, only the melody or the vocals, "
+                           "and a drum kit cut from the sample's own drums. Runs once per sample in the background.");
 
     addAndMakeVisible (generateBtn);
     generateBtn.setColour (juce::TextButton::buttonColourId, theme::accent);
@@ -435,7 +621,7 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     rerollChopsBtn.setTooltip ("Keep the drums, roll a new sample arrangement  (C)");
     rerollChopsBtn.onClick = [this] { proc.rerollChops(); };
 
-    for (auto* l : { &drumsLabel, &bpmLabel, &loopLabel, &varLabel, &secLabel, &grooveLabel, &lengthLabel, &outputLabel })
+    for (auto* l : { &drumsLabel, &bpmLabel, &loopLabel, &varLabel, &secLabel, &grooveLabel, &lengthLabel, &outputLabel, &sourceLabel })
     {
         styleGroupLabel (*l);
         addAndMakeVisible (*l);
@@ -458,7 +644,7 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
 
     addBox (kitBox, "Drum kit");
     kitBox.addItem ("RND", 1);
-    for (int k = 1; k <= bf::DrumKit::numKits(); ++k)
+    for (int k = 1; k <= bf::DrumKit::sampleKitNumber(); ++k)
         kitBox.addItem (juce::String (k).paddedLeft ('0', 2) + " " + bf::DrumKit::kitName (k).toUpperCase(), k + 1);
     kitBox.onChange = [this] { proc.params.kit = kitBox.getSelectedId() - 1; paramsEdited(); };
 
@@ -499,6 +685,13 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
         for (int i = 0; i < names.size(); ++i) grooveBox.addItem (names[i].toUpperCase(), i + 1);
     }
     grooveBox.onChange = [this] { proc.params.groove = (bf::Groove) (grooveBox.getSelectedId() - 1); paramsEdited(); };
+
+    addBox (sourceBox, "Which part of the sample is used (needs AI stems): FULL, NO DRUMS (bass + melody + vocals), MELODY (no drums, no bass), VOCALS");
+    {
+        auto names = bf::sourceNames();
+        for (int i = 0; i < names.size(); ++i) sourceBox.addItem (names[i].toUpperCase(), i + 1);
+    }
+    sourceBox.onChange = [this] { proc.params.source = (bf::Source) (sourceBox.getSelectedId() - 1); paramsEdited(); };
 
     addBox (lengthBox, "Length of the beat in bars");
     lengthBox.addItem ("16", 16);
@@ -566,6 +759,8 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     statusLabel.setFont (theme::mono (11.5f));
 
     addAndMakeVisible (historyPanel);
+    addAndMakeVisible (tastePanel);
+    tastePanel.onAmountChanged = [this] { proc.params.taste = (float) tastePanel.amount.getValue() / 100.0f; };
 
     syncControlsFromParams();
     seenParamsVersion = proc.getParamsVersion();
@@ -598,7 +793,9 @@ void BeatFlipEditor::syncControlsFromParams()
     (p.drums == bf::DrumsMode::none ? drumsOff : (p.drums == bf::DrumsMode::breakbeat ? drumsBreak : drumsKit))
         .setToggleState (true, juce::dontSendNotification);
     kitBox.setEnabled (p.drums != bf::DrumsMode::none);
-    kitBox.setSelectedId (juce::jlimit (0, bf::DrumKit::numKits(), p.kit) + 1, juce::dontSendNotification);
+    kitBox.setSelectedId (juce::jlimit (0, bf::DrumKit::sampleKitNumber(), p.kit) + 1, juce::dontSendNotification);
+    sourceBox.setSelectedId ((int) p.source + 1, juce::dontSendNotification);
+    tastePanel.amount.setValue (std::round (p.taste * 100.0f), juce::sendNotificationSync);
     bpmBox.setSelectedId (p.bpm >= 60 && p.bpm <= 140 ? p.bpm : (p.bpm < 0 ? 2 : 1), juce::dontSendNotification);
     loopBox.setSelectedId (p.loopBars == 1 || p.loopBars == 2 || p.loopBars == 4 ? p.loopBars + 1 : 1, juce::dontSendNotification);
     varBox.setSelectedId (p.variation == 4 || p.variation == 8 ? p.variation : 1, juce::dontSendNotification);
@@ -621,11 +818,31 @@ void BeatFlipEditor::paramsEdited()
 
 void BeatFlipEditor::diceLab()
 {
+    // the bins (off / low / mid / high) are weighted by what the user liked before
     auto& rng = juce::Random::getSystemRandom();
+    const float base[4] = { 0.55f, 0.15f, 0.15f, 0.15f };
+    const float lo[4] = { 0.0f, 0.12f, 0.35f, 0.65f }, hi[4] = { 0.0f, 0.35f, 0.65f, 0.95f };
     for (int i = 0; i < bf::Lab::numParams; ++i)
-        proc.params.lab[i] = rng.nextFloat() < 0.45f ? 0.15f + 0.7f * rng.nextFloat() : 0.0f;
+    {
+        float w[4], total = 0;
+        for (int b = 0; b < 4; ++b)
+        {
+            w[b] = base[b] * proc.getTaste().weight ("lab." + juce::String (i), b, proc.params.taste, rng);
+            total += w[b];
+        }
+        float x = rng.nextFloat() * total;
+        int bin = 3;
+        for (int b = 0; b < 4; ++b) { x -= w[b]; if (x <= 0) { bin = b; break; } }
+        proc.params.lab[i] = bin == 0 ? 0.0f : lo[bin] + (hi[bin] - lo[bin]) * rng.nextFloat();
+    }
     syncControlsFromParams();
     paramsEdited();
+}
+
+void BeatFlipEditor::likeCurrent()
+{
+    const auto id = proc.getCurrentEntryId();
+    if (id.isNotEmpty()) proc.toggleFavourite (id);
 }
 
 void BeatFlipEditor::zeroLab()
@@ -685,13 +902,26 @@ void BeatFlipEditor::refreshFromProcessor()
     else
     {
         statusLabel.setColour (juce::Label::textColourId, theme::dim);
-        statusLabel.setText (r != nullptr ? "> DRAG ANY STEM INTO FL STUDIO   //   SPACE PLAY   ENTER GENERATE   M MUTATE   D DRUMS   C CHOPS"
+        statusLabel.setText (r != nullptr ? "> DRAG ANY STEM INTO FL STUDIO   //   SPACE PLAY   ENTER GENERATE   M MUTATE   D DRUMS   C CHOPS   L LIKE   N NOPE"
                                           : (a != nullptr ? "> SAMPLE READY. PRESS GENERATE." : "> LOAD A SAMPLE TO START."),
                              juce::dontSendNotification);
     }
 
     for (auto& s : stemButtons) s->repaint();
     lcd.repaint();
+    stemsBadge.repaint();
+    tastePanel.refresh();
+    const auto* entry = proc.getCurrentEntry();
+    likeBtn.filled = entry != nullptr && entry->favourite;
+    likeBtn.setEnabled (r != nullptr);
+    nopeBtn.setEnabled (r != nullptr && idle);
+    likeBtn.repaint();
+
+    if (proc.getStemState() == BeatFlipProcessor::StemState::failed && proc.getStemMessage().isNotEmpty() && idle && proc.getError().isEmpty())
+    {
+        statusLabel.setColour (juce::Label::textColourId, theme::accent2);
+        statusLabel.setText ("! " + proc.getStemMessage(), juce::dontSendNotification);
+    }
 }
 
 void BeatFlipEditor::timerCallback()
@@ -702,6 +932,11 @@ void BeatFlipEditor::timerCallback()
     const bool playing = proc.isPlaying();
     playBtn.setIcon (playing ? IconButton::Icon::stop : IconButton::Icon::play);
     if (playing != wasPlaying) { wasPlaying = playing; lcd.repaint(); }
+    {
+        using S = BeatFlipProcessor::StemState;
+        const auto st = proc.getStemState();
+        if (st == S::separating || st == S::downloading) stemsBadge.repaint();
+    }
 
     if (rerenderAt != 0 && juce::Time::getMillisecondCounter() >= rerenderAt
         && proc.getBusy() == BeatFlipProcessor::Busy::idle
@@ -713,7 +948,9 @@ void BeatFlipEditor::timerCallback()
 
    #if BEATFLIP_DEV_HOOKS
     const auto snap = juce::SystemStats::getEnvironmentVariable ("BEATFLIP_DEV_SNAPSHOT", {});
-    if (snap.isNotEmpty() && devTicks >= 0 && proc.getBusy() == BeatFlipProcessor::Busy::idle)
+    const bool stemsSettled = proc.getStemState() != BeatFlipProcessor::StemState::loadingCache
+                           && proc.getStemState() != BeatFlipProcessor::StemState::separating;
+    if (snap.isNotEmpty() && devTicks >= 0 && proc.getBusy() == BeatFlipProcessor::Busy::idle && stemsSettled)
     {
         if (proc.getAnalysis() != nullptr && proc.getRender() == nullptr && devTicks == 0)
         {
@@ -791,11 +1028,13 @@ bool BeatFlipEditor::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::spaceKey) { proc.togglePlay(); return true; }
     if (key == juce::KeyPress::returnKey && idle && proc.getAnalysis() != nullptr) { proc.generateNew(); return true; }
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (c == 'l' && proc.getRender() != nullptr) { likeCurrent(); return true; }
     if (idle && proc.getRender() != nullptr)
     {
         if (c == 'm') { proc.mutate(); return true; }
         if (c == 'd') { proc.rerollDrums(); return true; }
         if (c == 'c') { proc.rerollChops(); return true; }
+        if (c == 'n') { proc.nope(); return true; }
     }
     return false;
 }
@@ -847,6 +1086,10 @@ void BeatFlipEditor::resized()
     modeBeat.setBounds (modes.removeFromLeft (75));
     modeChops.setBounds (modes);
     header.removeFromLeft (12);
+    auto rate = header.removeFromRight (40);
+    likeBtn.setBounds (rate.removeFromTop (28));
+    nopeBtn.setBounds (rate.removeFromBottom (28));
+    header.removeFromRight (8);
     lcd.setBounds (header);
 
     auto rheader = right.removeFromTop (60).withSizeKeepingCentre (rightW, 34);
@@ -854,6 +1097,8 @@ void BeatFlipEditor::resized()
     rheader.removeFromLeft (8);
     libraryBtn.setBounds (rheader);
     right.removeFromTop (12);
+    tastePanel.setBounds (right.removeFromBottom (160));
+    right.removeFromBottom (6);
     historyPanel.setBounds (right);
 
     left.removeFromTop (12);
@@ -902,6 +1147,8 @@ void BeatFlipEditor::resized()
     row1.removeFromRight (6);
     generateBtn.setBounds (row1.removeFromRight (150));
     row1.removeFromRight (10);
+    stemsBadge.setBounds (row1.removeFromRight (150));
+    row1.removeFromRight (10);
     fileLabel.setBounds (row1);
     em.removeFromTop (6);
 
@@ -927,6 +1174,7 @@ void BeatFlipEditor::resized()
     varBox.setBounds (group (varLabel, 74));
     secBox.setBounds (group (secLabel, 74));
     grooveBox.setBounds (group (grooveLabel, 100));
+    sourceBox.setBounds (group (sourceLabel, 104));
     lengthBox.setBounds (group (lengthLabel, 58));
     auto out = group (outputLabel, ctrls.getWidth());
     stereoBtn.setBounds (out.removeFromLeft (out.getWidth() / 2));

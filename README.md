@@ -2,7 +2,7 @@
 
 VST3-плагин для FL Studio (Windows/macOS): загружаешь семпл, жмёшь **Generate** и получаешь готовый бит на 16/32/64 такта, собранный из нарезки семпла (секции A/B/C) с синтезированными ударными.
 
-## Возможности (v0.2)
+## Возможности (v0.3)
 - Загрузка wav / mp3 / aiff / flac / ogg (кнопкой или перетаскиванием файла на окно).
 - Автоопределение темпа, долей и первой доли такта.
 - **BEAT / CHOPS**: прямые лупы семпла или перекройка в стиле MPC.
@@ -10,6 +10,8 @@ VST3-плагин для FL Studio (Windows/macOS): загружаешь сем�
 - **DRUMS**: Kit (8 синтезированных китов) / Brk (брейкбит) / Off. **GROOVE**: Auto / Straight / Swing / Lazy / Drunk.
 - **BPM**: AUTO (темп семпла), HOST (темп проекта FL Studio) или число (varispeed).
 - **LOOP**, **VARIATION** (сбивки на 4-м или 8-м такте), **FORM** (ABAC, AABA, ABAB, ABCA, AABB, ABCD, A), **LENGTH** 16/32/64, стерео/моно.
+- **AI STEMS** (новое в 0.3): нейросеть Demucs v4 внутри плагина делит семпл на drums / bass / other / vocals, офлайн на процессоре, один раз на семпл с кэшем. **SOURCE**: AUTO / FULL / NO DRUMS / MELODY / VOCALS. **Кит 09 SAMPLE** — one-shot-ы, вырезанные из собственных барабанов семпла. Модель (84 МБ, MIT) лежит внутри `BeatFlip.vst3`; если её нет, плагин предложит скачать.
+- **TASTE** (новое в 0.3): плагин учится на звёздах ♥ (L), NOPE ✕ (N), перетаскиваниях в FL, пропусках и пере-роллах и чаще предлагает то, что нравится. Ручка силы влияния, список выученного, сброс.
 - **LAB — экспериментальное**: Reverse, Stutter, Pitch, Grain, Tape stop, Crush, Wobble, Drum chaos. Кнопка Dice ставит случайный набор, Zero сбрасывает всё.
 - **LIVE**: изменения настроек и ручек LAB перерендериваются сразу, с теми же seed. **SYNC**: воспроизведение следует транспорту FL Studio.
 - Фейдер **DRUMS**: громкость ударных в реальном времени (применяется и к перетаскиваемому Beat.wav).
@@ -43,3 +45,9 @@ JUCE 8.0.9 скачивается автоматически. Результат
 cmake -B build -DBEATFLIP_BUILD_CLI=ON && cmake --build build --target BeatFlipCli
 BeatFlipCli run sample.mp3 out 42 beat
 ```
+
+## Сторонние компоненты
+- [JUCE](https://juce.com) 8 — AGPLv3 / коммерческая лицензия.
+- [demucs.cpp](https://github.com/sevagh/demucs.cpp) — MIT, исходники в `third_party/demucs.cpp` (с небольшим патчем для путей Windows).
+- [Eigen](https://eigen.tuxfamily.org) — MPL2, скачивается при сборке.
+- Веса Demucs v4 htdemucs (Meta) — MIT, файл `ggml-model-htdemucs-4s-f16.bin` с [Hugging Face](https://huggingface.co/datasets/Retrobear/demucs.cpp).

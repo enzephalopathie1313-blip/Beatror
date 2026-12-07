@@ -9,11 +9,12 @@
 class IconButton : public juce::Button
 {
 public:
-    enum class Icon { toStart, prev, play, stop, next, toEnd };
+    enum class Icon { toStart, prev, play, stop, next, toEnd, heart, cross };
     explicit IconButton (Icon i) : juce::Button ({}), icon (i) {}
     void setIcon (Icon i) { if (i != icon) { icon = i; repaint(); } }
     void paintButton (juce::Graphics&, bool over, bool down) override;
     bool primary = false;
+    bool filled = false;          // heart: liked
 
 private:
     Icon icon;
@@ -55,6 +56,38 @@ class Logo : public juce::Component
 {
 public:
     void paint (juce::Graphics&) override;
+};
+
+/** AI stem separation status: click to start, download the model or cancel. */
+class StemsBadge : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit StemsBadge (BeatFlipProcessor& p) : proc (p) { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+private:
+    BeatFlipProcessor& proc;
+};
+
+/** What the plugin has learned about the user's taste. */
+class TastePanel : public juce::Component
+{
+public:
+    explicit TastePanel (BeatFlipProcessor&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh();
+
+    juce::Slider amount;
+    std::function<void()> onAmountChanged;
+
+private:
+    BeatFlipProcessor& proc;
+    juce::TextButton resetBtn { "Reset" };
+    juce::Label amountLabel { {}, "TASTE" }, amountValue;
 };
 
 /** LCD-style read-out of the current beat. */
@@ -99,6 +132,7 @@ private:
     void jumpSection (int direction);
     void diceLab();
     void zeroLab();
+    void likeCurrent();
 
     BeatFlipProcessor& proc;
     theme::LookAndFeel lnf;
@@ -108,6 +142,7 @@ private:
     juce::TextButton modeBeat { "Beat" }, modeChops { "Chops" };
     LcdDisplay lcd;
     juce::TextButton settingsBtn { "Settings" }, libraryBtn { "Library" };
+    IconButton likeBtn { IconButton::Icon::heart }, nopeBtn { IconButton::Icon::cross };
 
     IconButton toStart { IconButton::Icon::toStart }, prevBtn { IconButton::Icon::prev },
                playBtn { IconButton::Icon::play }, nextBtn { IconButton::Icon::next }, toEnd { IconButton::Icon::toEnd };
@@ -118,12 +153,13 @@ private:
     juce::TextButton loadBtn { "Load" }, generateBtn { "Generate" }, mutateBtn { "Mutate" },
                      rerollDrumsBtn { "New drums" }, rerollChopsBtn { "New chops" };
     juce::Label fileLabel;
+    StemsBadge stemsBadge;
 
     juce::Label drumsLabel { {}, "DRUMS" }, bpmLabel { {}, "BPM" }, loopLabel { {}, "LOOP" },
                 varLabel { {}, "VARIATION" }, secLabel { {}, "FORM" }, grooveLabel { {}, "GROOVE" },
-                lengthLabel { {}, "LENGTH" }, outputLabel { {}, "OUTPUT" };
+                lengthLabel { {}, "LENGTH" }, outputLabel { {}, "OUTPUT" }, sourceLabel { {}, "SOURCE" };
     juce::TextButton drumsKit { "Kit" }, drumsBreak { "Brk" }, drumsOff { "Off" };
-    juce::ComboBox kitBox, bpmBox, loopBox, varBox, secBox, grooveBox, lengthBox;
+    juce::ComboBox kitBox, bpmBox, loopBox, varBox, secBox, grooveBox, lengthBox, sourceBox;
     juce::TextButton stereoBtn { "St" }, monoBtn { "Mono" };
 
     std::vector<std::unique_ptr<Knob>> labKnobs;
@@ -137,6 +173,7 @@ private:
     juce::Label statusLabel;
 
     HistoryPanel historyPanel;
+    TastePanel tastePanel;
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> engineModule, labModule, outputModule;

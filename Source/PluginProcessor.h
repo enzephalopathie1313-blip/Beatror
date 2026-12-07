@@ -4,8 +4,10 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "Engine/Types.h"
 #include "Engine/Export.h"
+#include "Engine/Taste.h"
 #include "History.h"
 #include <deque>
+#include <set>
 
 class BeatFlipProcessor : public juce::AudioProcessor,
                           public juce::ChangeBroadcaster
@@ -95,12 +97,48 @@ public:
     double getMinBpm() const noexcept { return minBpm; }
     void setMinBpm (double);
 
+    //==============================================================================
+    // AI stems (Demucs)
+    enum class StemState { off, noModel, downloading, loadingCache, separating, ready, failed };
+    StemState getStemState() const noexcept { return stemState; }
+    float getStemProgress() const noexcept { return stemProgress.load(); }
+    juce::String getStemMessage() const { return stemMessage; }
+    bool getAutoSeparate() const noexcept { return autoSeparate; }
+    void setAutoSeparate (bool);
+    void startSeparation();      // separates the current sample (asks for the model if it is missing)
+    void cancelSeparation();
+    void downloadModel();
+
+    //==============================================================================
+    // taste learning
+    const bf::Taste& getTaste() const noexcept { return taste; }
+    void resetTaste();
+    void toggleFavourite (const juce::String& entryId);   // star = strong like
+    void deleteEntry (const juce::String& entryId);       // delete = dislike
+    void nope();                                          // dislike the current beat and make the next one
+
     History history;
 
 private:
     enum class GenKind { fresh, recall, rerender };
 
     void startGenerate (bf::GenParams, const juce::String& existingEntryId, GenKind, bool autoplay);
+    void onAnalysisLoaded();
+    void finishStems (std::shared_ptr<const bf::Analysis> withStems, std::shared_ptr<const bf::Analysis> basedOn);
+    void setStemState (StemState, const juce::String& message = {});
+    /** kind: one feedback of each kind per beat counts. */
+    void feedback (const juce::String& entryId, const juce::String& kind, float amount, bf::Taste::Part = bf::Taste::Part::all);
+    void noteLeavingCurrentBeat();
+    void saveTaste();
+    static juce::File tasteFile();
+
+    struct DownloadListener : juce::URL::DownloadTaskListener
+    {
+        BeatFlipProcessor& owner;
+        explicit DownloadListener (BeatFlipProcessor& o) : owner (o) {}
+        void finished (juce::URL::DownloadTask*, bool success) override;
+        void progress (juce::URL::DownloadTask*, juce::int64 done, juce::int64 total) override;
+    };
     void setRender (std::shared_ptr<const bf::Render>);
     void loadSampleThen (const juce::File&, std::function<void()> then);
     void setBusy (Busy, const juce::String& statusText);
@@ -109,6 +147,19 @@ private:
 
     juce::AudioFormatManager formats;
     juce::ThreadPool pool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("BeatFlip worker") };
+    juce::ThreadPool sepPool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("BeatFlip separation") };
+    std::atomic<int> sepJob { 0 };
+    StemState stemState = StemState::off;
+    std::atomic<float> stemProgress { 0.0f };
+    juce::String stemMessage;
+    bool autoSeparate = true;
+    DownloadListener downloadListener { *this };
+    std::unique_ptr<juce::URL::DownloadTask> download;
+    juce::File downloadTemp;
+
+    bf::Taste taste;
+    std::map<juce::String, std::set<juce::String>> feedbackGiven;   // entry id -> kinds already counted
+    std::atomic<juce::int64> samplesPlayedThisBeat { 0 };
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     std::atomic<int> jobCounter { 0 };
 

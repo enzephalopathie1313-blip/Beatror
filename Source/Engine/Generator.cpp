@@ -1,5 +1,6 @@
 #include "Generator.h"
 #include "DrumSynth.h"
+#include "Taste.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -24,6 +25,8 @@ juce::var GenParams::toVar() const
     o->setProperty ("stereo", stereo);
     o->setProperty ("swing", swing);
     o->setProperty ("groove", (int) groove);
+    o->setProperty ("source", (int) source);
+    o->setProperty ("taste", taste);
     o->setProperty ("lowCut", lowCut);
     o->setProperty ("ducking", ducking);
     o->setProperty ("seed", (juce::int64) seed);
@@ -36,6 +39,10 @@ juce::var GenParams::toVar() const
     juce::Array<juce::var> avoid;
     for (int b : avoidBars) avoid.add (b);
     o->setProperty ("avoid", avoid);
+
+    auto* d = new juce::DynamicObject();
+    for (auto& [k, v] : decisions) d->setProperty (k, v);
+    o->setProperty ("decisions", juce::var (d));
     return juce::var (o);
 }
 
@@ -55,6 +62,8 @@ GenParams GenParams::fromVar (const juce::var& v)
     p.stereo    = (bool) get ("stereo", true);
     p.swing     = (int) get ("swing", 0);
     p.groove    = (Groove) juce::jlimit (0, (int) Groove::numGrooves - 1, (int) get ("groove", 0));
+    p.source    = (Source) juce::jlimit (0, (int) Source::numSources - 1, (int) get ("source", 0));
+    p.taste     = juce::jlimit (0.0f, 1.0f, (float) (double) get ("taste", 0.5));
     p.lowCut    = (bool) get ("lowCut", true);
     p.ducking   = (bool) get ("ducking", true);
     p.seed      = (juce::uint32) (juce::int64) get ("seed", 1);
@@ -66,12 +75,39 @@ GenParams GenParams::fromVar (const juce::var& v)
 
     if (auto* arr = v["avoid"].getArray())
         for (auto& b : *arr) p.avoidBars.push_back ((int) b);
+    if (auto* d = v["decisions"].getDynamicObject())
+        for (auto& kv : d->getProperties())
+            p.decisions[kv.name.toString()] = (int) kv.value;
     return p;
 }
 
 juce::StringArray structureNames() { return { "Auto", "ABAC", "AABA", "ABAB", "ABCA", "AABB", "ABCD", "A" }; }
 juce::StringArray grooveNames()    { return { "Auto", "Straight", "Swing", "Lazy", "Drunk" }; }
 juce::StringArray labNames()       { return { "Reverse", "Stutter", "Pitch", "Grain", "Tape stop", "Crush", "Wobble", "Drum chaos" }; }
+juce::StringArray sourceNames()    { return { "Auto", "Full", "No drums", "Melody", "Vocals" }; }
+juce::StringArray hatStyleNames()  { return { "8ths", "16ths", "8ths + open", "Offbeat", "Broken 16ths", "Euclidean", "3-3-2", "Quarters" }; }
+
+int labBin (float v) { return v < 0.05f ? 0 : (v < 0.35f ? 1 : (v < 0.65f ? 2 : 3)); }
+
+juce::String describeDecision (const juce::String& d, int o)
+{
+    auto pick = [o] (const juce::StringArray& a) { return juce::isPositiveAndBelow (o, a.size()) ? a[o] : juce::String(); };
+    if (d == "kit")       return o >= 1 && o <= DrumKit::sampleKitNumber() ? "Kit " + DrumKit::kitName (o) : juce::String();
+    if (d == "groove")    return pick (grooveNames()) + " groove";
+    if (d == "hats")      return "Hats: " + pick (hatStyleNames());
+    if (d == "structure") return o >= 1 ? "Form " + pick (structureNames()) : juce::String();
+    if (d == "loop")      return juce::String (o) + "-bar loops";
+    if (d == "source")    return o >= 1 ? "Source: " + pick (sourceNames()) : juce::String();
+    if (d == "mode")      return o == 1 ? "Chops mode" : "Beat mode";
+    if (d == "drums")     return pick ({ "Kit drums", "Breakbeat drums", "No drums" });
+    if (d.startsWith ("lab."))
+    {
+        const int i = d.getTrailingIntValue();
+        if (o <= 0 || ! juce::isPositiveAndBelow (i, Lab::numParams)) return {};
+        return labNames()[i] + (o == 1 ? " (low)" : (o == 2 ? " (mid)" : " (high)"));
+    }
+    return {};
+}
 
 //==============================================================================
 namespace
@@ -114,6 +150,46 @@ namespace
         }
         return items[(size_t) k - 1].first;
     }
+
+    /** Makes the automatic choices: weighted by the taste profile, replayed on recall. */
+    struct Chooser
+    {
+        const Taste* taste = nullptr;
+        float amount = 0.5f;
+        const std::map<juce::String, int>& forced;
+        std::map<juce::String, int>& out;
+
+        int choose (const juce::String& name, const std::vector<std::pair<int, float>>& options, juce::uint32 seed)
+        {
+            if (auto it = forced.find (name); it != forced.end())
+                for (auto& o : options)
+                    if (o.first == it->second) { out[name] = o.first; return o.first; }
+
+            // splitmix64: decorrelates neighbouring seeds (juce::Random's first draws are not well mixed)
+            juce::uint64 z = (juce::uint64) seed * 0x9E3779B97F4A7C15ull + (juce::uint64) name.hashCode64();
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            z ^= z >> 31;
+            juce::Random rng ((juce::int64) (z >> 1));
+            std::vector<float> w;
+            float total = 0;
+            for (auto& o : options)
+            {
+                const float x = o.second * (taste != nullptr ? taste->weight (name, o.first, amount, rng) : 1.0f);
+                w.push_back (x);
+                total += x;
+            }
+            float r = rng.nextFloat() * total;
+            int pick = options.back().first;
+            for (size_t i = 0; i < options.size(); ++i)
+            {
+                r -= w[i];
+                if (r <= 0) { pick = options[i].first; break; }
+            }
+            out[name] = pick;
+            return pick;
+        }
+    };
 
     struct Segment
     {
@@ -478,7 +554,7 @@ namespace
 }
 
 //==============================================================================
-std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, const ExitCheck& shouldExit)
+std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, const ExitCheck& shouldExit, const Taste* taste)
 {
     if (a.numBars() < 1 || a.beats.size() < 5)
         return {};
@@ -494,10 +570,67 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     const int nBars = a.numBars();
     const auto& lab = params.lab;
 
+    std::map<juce::String, int> decisions;
+    Chooser chooser { taste, params.taste, paramsIn.decisions, decisions };
+    const int sampleKey = a.file.getFullPathName().hashCode();
+    decisions["sampleKey"] = sampleKey;
+    const bool drumsOn = params.drums != DrumsMode::none;
+
     r->sampleRate = sr;
     r->params = params;
     r->sampleName = a.name;
-    r->kit = params.kit > 0 ? juce::jlimit (1, DrumKit::numKits(), params.kit) : 1 + drng.nextInt (DrumKit::numKits());
+
+    // kit (the one cut from the sample's own drums competes once the stems exist)
+    const bool hasSampleKit = a.sampleKit != nullptr && a.sampleKit->numFound() >= 2;
+    if (params.kit == DrumKit::sampleKitNumber())
+        r->kit = hasSampleKit ? params.kit : 1;
+    else if (params.kit > 0)
+        r->kit = juce::jlimit (1, DrumKit::numKits(), params.kit);
+    else
+    {
+        std::vector<std::pair<int, float>> kits;
+        for (int k = 1; k <= DrumKit::numKits(); ++k) kits.push_back ({ k, 1.0f });
+        if (hasSampleKit) kits.push_back ({ DrumKit::sampleKitNumber(), 2.5f });
+        r->kit = chooser.choose ("kit", kits, params.drumSeed);
+    }
+    if (drumsOn) decisions["kit"] = r->kit;
+    decisions["mode"] = (int) params.mode;
+    decisions["drums"] = (int) params.drums;
+    for (int i = 0; i < Lab::numParams; ++i) decisions["lab." + juce::String (i)] = labBin (params.lab[i]);
+
+    // which part of the sample: needs the AI stems
+    Source source = params.source;
+    if (a.stems == nullptr)
+        source = Source::full;
+    else if (source == Source::autoPick || source == Source::numSources)
+        source = (Source) chooser.choose ("source", drumsOn ? std::vector<std::pair<int, float>> { { 1, 0.15f }, { 2, 0.6f }, { 3, 0.25f } }
+                                                            : std::vector<std::pair<int, float>> { { 1, 0.55f }, { 2, 0.2f }, { 3, 0.25f } },
+                                          params.seed);
+    juce::AudioBuffer<float> sourceMix;
+    if (source != Source::full && a.stems != nullptr)
+    {
+        auto add = [&] (int stem)
+        {
+            const auto& b = a.stems->stems[(size_t) stem];
+            for (int ch = 0; ch < 2; ++ch) sourceMix.addFrom (ch, 0, b, ch, 0, std::min (b.getNumSamples(), sourceMix.getNumSamples()));
+        };
+        sourceMix.setSize (2, a.audio.getNumSamples());
+        sourceMix.clear();
+        if (source == Source::noDrums) { add (StemSet::bass); add (StemSet::other); add (StemSet::vocals); }
+        if (source == Source::melody)  { add (StemSet::other); add (StemSet::vocals); }
+        if (source == Source::vocals)  { add (StemSet::vocals); }
+
+        // practically silent (e.g. vocals of an instrumental): fall back to the full sample
+        if (sourceMix.getRMSLevel (0, 0, sourceMix.getNumSamples()) < 0.08f * a.audio.getRMSLevel (0, 0, a.audio.getNumSamples()))
+        {
+            source = Source::full;
+            sourceMix.setSize (0, 0);
+        }
+    }
+    decisions["source"] = (int) source;
+    r->sourceName = sourceNames()[(int) source];
+    const juce::AudioBuffer<float>& srcBuf = source == Source::full ? a.audio : sourceMix;
+    const bool sourceHasDrums = source == Source::full;
 
     // tempo: the detected one, or the requested one in the closest octave (varispeed)
     double bpm = a.bpm;
@@ -518,10 +651,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     int L = params.loopBars;
     if (L != 1 && L != 2 && L != 4)
-    {
-        const float x = rng.nextFloat();
-        L = x < 0.25f ? 1 : (x < 0.75f ? 2 : 4);
-    }
+        L = chooser.choose ("loop", { { 1, 0.25f }, { 2, 0.5f }, { 4, 0.25f } }, params.seed);
     while (L > 1 && L > nBars / 2) L /= 2;
     L = std::max (1, std::min (L, nBars));
 
@@ -532,8 +662,8 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         structure = names[params.structure];
     else
     {
-        const float x = rng.nextFloat();
-        structure = x < 0.3f ? "ABAC" : (x < 0.48f ? "AABA" : (x < 0.64f ? "ABAB" : (x < 0.82f ? "ABCA" : (x < 0.92f ? "AABB" : "ABCD"))));
+        const int si = chooser.choose ("structure", { { 1, 0.3f }, { 2, 0.18f }, { 3, 0.16f }, { 4, 0.18f }, { 5, 0.1f }, { 6, 0.08f } }, params.seed);
+        structure = names[si];
         if (totalBars == 16 && rng.nextFloat() < 0.5f)
             structure = structure.substring (0, 2);
     }
@@ -562,13 +692,21 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     for (int b = 0; b < nBars; ++b)
     {
         float e = 0;
-        for (int k = 0; k < 4; ++k) e += a.beatEnergy[(size_t) (a.barBeat[(size_t) b] + k)];
-        barEnergy[(size_t) b] = e / 4.0f;
+        if (sourceHasDrums)
+        {
+            for (int k = 0; k < 4; ++k) e += a.beatEnergy[(size_t) (a.barBeat[(size_t) b] + k)];
+            e /= 4.0f;
+        }
+        else
+        {
+            const int s0 = (int) beatPos (a.barBeat[(size_t) b]), s1 = std::min (srcBuf.getNumSamples(), (int) beatPos (a.barBeat[(size_t) b] + 4));
+            e = s1 > s0 ? 0.5f * (srcBuf.getRMSLevel (0, s0, s1 - s0) + srcBuf.getRMSLevel (1, s0, s1 - s0)) : 0.0f;
+        }
+        barEnergy[(size_t) b] = e;
     }
     std::vector<float> sortedE = barEnergy;
     std::sort (sortedE.begin(), sortedE.end());
     const float medianE = std::max (1.0e-6f, sortedE[sortedE.size() / 2]);
-    const bool drumsOn = params.drums != DrumsMode::none;
 
     std::vector<Segment> segs;
     for (int pass = 0; pass < 2 && segs.empty(); ++pass)
@@ -598,6 +736,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                 for (size_t k = 0; k < 12; ++k) c[k] += a.beatChroma[(size_t) b][k];
             }
             drum /= (float) (last - first + 1);
+            if (! sourceHasDrums) drum = 0.0f;   // the stem has no drums by construction
 
             // novelty: penalise the parts of the sample that recent generations already used
             float used = 0;
@@ -610,7 +749,8 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
             seg.score = 0.45f * 0.5f * (seamA + seamB)
                       + 0.25f * std::min (e, 1.4f) / 1.4f
                       + (drumsOn ? 0.30f * (1.0f - std::min (drum, 1.0f)) : 0.15f)
-                      - 0.22f * std::min (used, 2.0f);
+                      - 0.22f * std::min (used, 2.0f)
+                      + (taste != nullptr ? 0.2f * params.taste * taste->regionPreference (juce::String (sampleKey), s, L) : 0.0f);
             segs.push_back (seg);
         }
     }
@@ -623,7 +763,16 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     {
         std::vector<std::pair<int, float>> items;
         for (int i = 0; i < (int) segs.size(); ++i) items.push_back ({ i, segs[(size_t) i].score });
+        auto forcedSeg = [&] (char letter) -> int
+        {
+            auto it = paramsIn.decisions.find (juce::String ("bar.") + letter);
+            if (it == paramsIn.decisions.end()) return -1;
+            for (int i = 0; i < (int) segs.size(); ++i)
+                if (segs[(size_t) i].startBar == it->second) return i;
+            return -1;
+        };
         letterSeg['A'] = weightedPick (items, 8, rng);
+        if (const int f = forcedSeg ('A'); f >= 0) letterSeg['A'] = f;
 
         std::vector<int> used { letterSeg['A'] };
         for (char letter : { 'B', 'C', 'D' })
@@ -641,13 +790,17 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                 }
                 if (ok) items.push_back ({ i, segs[(size_t) i].score + (letter == 'B' ? 0.6f : 0.4f) * minDist });
             }
-            const int pick = weightedPick (items, 8, rng);
+            int pick = weightedPick (items, 8, rng);
+            if (const int f = forcedSeg (letter); f >= 0) pick = f;
             letterSeg[letter] = pick >= 0 ? pick : used.back();
             used.push_back (letterSeg[letter]);
         }
     }
     for (auto& [letter, si] : letterSeg)
+    {
         r->usedSegmentBars.push_back (segs[(size_t) si].startBar);
+        decisions[juce::String ("bar.") + letter] = segs[(size_t) si].startBar;
+    }
 
     if (shouldExit && shouldExit()) return {};
 
@@ -770,7 +923,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     juce::AudioBuffer<float> sample (2, outLen);
     sample.clear();
     {
-        const int srcLen = a.audio.getNumSamples();
+        const int srcLen = srcBuf.getNumSamples();
         const int fadeIn = std::max (1, (int) (0.0015 * sr));
         const int tail = std::max (1, (int) (0.008 * sr));
         const int grainLen = std::max (64, (int) (0.045 * sr));
@@ -802,7 +955,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                     const double from = rev ? s1 - off : s0 + off;
                     for (int ch = 0; ch < 2; ++ch)
                     {
-                        const float* src = a.audio.getReadPointer (ch);
+                        const float* src = srcBuf.getReadPointer (ch);
                         float* dst = sample.getWritePointer (ch);
                         for (int n = 0; n < grainLen; ++n)
                         {
@@ -825,7 +978,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                     const float gain = 1.0f - 0.06f * (float) k;
                     for (int ch = 0; ch < 2; ++ch)
                     {
-                        const float* src = a.audio.getReadPointer (ch);
+                        const float* src = srcBuf.getReadPointer (ch);
                         float* dst = sample.getWritePointer (ch);
                         const int segOut = start + k * sub;
                         for (int n = 0; n < sub; ++n)
@@ -845,7 +998,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
             const int fout = (slot.fx == fxNone && nextCont) ? 0 : tail;
             for (int ch = 0; ch < 2; ++ch)
             {
-                const float* src = a.audio.getReadPointer (ch);
+                const float* src = srcBuf.getReadPointer (ch);
                 float* dst = sample.getWritePointer (ch);
                 for (int n = 0; n < len + fout; ++n)
                 {
@@ -871,14 +1024,13 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     if (drumsOn)
     {
-        DrumKit kit (r->kit, sr);
+        DrumKit kit (r->kit, sr, a.sampleKit.get());
 
         Groove gtype = params.groove;
         if (gtype == Groove::autoPick || gtype == Groove::numGrooves)
-        {
-            const float x = drng.nextFloat();
-            gtype = x < 0.2f ? Groove::straight : (x < 0.55f ? Groove::swing : (x < 0.8f ? Groove::lazy : Groove::drunk));
-        }
+            gtype = (Groove) chooser.choose ("groove", { { (int) Groove::straight, 0.2f }, { (int) Groove::swing, 0.35f },
+                                                          { (int) Groove::lazy, 0.25f }, { (int) Groove::drunk, 0.2f } }, params.drumSeed);
+        decisions["groove"] = (int) gtype;
         auto groove = makeGroove (gtype, kit.defaultSwing(), drng);
         if (params.swing >= 50) groove.swing = (float) params.swing / 100.0f;
         r->grooveName = groove.name;
@@ -886,7 +1038,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         const double stepLen = spb / 4.0;
         const double msToSamples = sr / 1000.0;
 
-        const int baseHatStyle = drng.nextInt (8);
+        const int baseHatStyle = chooser.choose ("hats", { { 0, 1 }, { 1, 1 }, { 2, 1 }, { 3, 1 }, { 4, 1 }, { 5, 1 }, { 6, 1 }, { 7, 1 } }, params.drumSeed);
         std::map<char, DrumPattern> patterns;
         for (auto& sec : r->sections)
         {
@@ -1054,14 +1206,14 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         }
         r->chops.setSize (2, std::max (1, total));
         r->chops.clear();
-        const int srcLen = a.audio.getNumSamples();
+        const int srcLen = srcBuf.getNumSamples();
         const int fin = std::max (1, (int) (0.0015 * sr)), fout = std::max (1, (int) (0.006 * sr));
         for (size_t c = 0; c < r->chopList.size(); ++c)
         {
             const int off = (int) r->chopFileOffsets[c], len = lens[c];
             for (int ch = 0; ch < 2; ++ch)
             {
-                const float* src = a.audio.getReadPointer (ch);
+                const float* src = srcBuf.getReadPointer (ch);
                 float* dst = r->chops.getWritePointer (ch, off);
                 for (int n = 0; n < len; ++n)
                 {
@@ -1082,6 +1234,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         r->chops.applyGain (std::min (4.0f, 0.89f / cp));
     }
 
+    r->params.decisions = decisions;
     return r;
 }
 

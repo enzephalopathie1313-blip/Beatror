@@ -6,6 +6,8 @@
 #include "Engine/Generator.h"
 #include "Engine/Export.h"
 #include "Engine/DrumSynth.h"
+#include "Engine/Separator.h"
+#include "Engine/Taste.h"
 #include <iostream>
 #include <set>
 #include <iterator>
@@ -147,6 +149,186 @@ static int variety (const juce::File& in, int n, bool novelty)
     return 0;
 }
 
+// AI stem separation + sample kit + one beat that uses them.
+static int separateCmd (const juce::File& in, const juce::File& outDir)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    juce::String error;
+    auto a = loadAndAnalyse (in, fm, 44100.0, 70.0, {}, error);
+    if (a == nullptr) { std::cerr << error << "\n"; return 1; }
+    const auto model = separator::findModel();
+    if (! model.existsAsFile()) { std::cerr << "model not found (set BEATFLIP_MODEL)\n"; return 1; }
+
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    int lastPct = -10;
+    auto cachedStems = separator::loadCached (in, fm);
+    auto stems = cachedStems != nullptr ? cachedStems : separator::separate (model, a->audio, a->sampleRate, [&] (float p)
+    {
+        const int pct = (int) (p * 100);
+        if (pct >= lastPct + 10) { std::cout << "  " << pct << "%" << std::endl; lastPct = pct; }
+        return true;
+    }, error);
+    const auto t1 = juce::Time::getMillisecondCounterHiRes();
+    if (stems == nullptr) { std::cerr << "separation failed: " << error << "\n"; return 1; }
+    const double secs = a->audio.getNumSamples() / a->sampleRate;
+    std::cout << "separation: " << (t1 - t0) / 1000.0 << " s for " << secs << " s of audio ("
+              << (t1 - t0) / 1000.0 / secs << " x realtime)\n";
+
+    separator::saveCache (in, *stems);   // the plugin will find these stems instantly
+    outDir.createDirectory();
+    double total = 0;
+    std::array<double, StemSet::numStems> e {};
+    for (int s = 0; s < StemSet::numStems; ++s)
+    {
+        const auto& b = stems->stems[(size_t) s];
+        for (int ch = 0; ch < 2; ++ch) { const auto r = b.getRMSLevel (ch, 0, b.getNumSamples()); e[(size_t) s] += r * r; }
+        total += e[(size_t) s];
+        writeWav (outDir.getChildFile ("stem_" + StemSet::name (s) + ".wav"), b, a->sampleRate, 0, 0);
+    }
+    // reconstruction error: sum of stems vs input
+    double err = 0, ref = 0;
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < a->audio.getNumSamples(); ++i)
+        {
+            float sum = 0;
+            for (auto& st : stems->stems) sum += st.getSample (ch, i);
+            const float x = a->audio.getSample (std::min (ch, a->audio.getNumChannels() - 1), i);
+            err += (double) (sum - x) * (sum - x);
+            ref += (double) x * x;
+        }
+    std::cout << "energy share:";
+    for (int s = 0; s < StemSet::numStems; ++s) std::cout << " " << StemSet::name (s) << " " << juce::String (100.0 * e[(size_t) s] / total, 1) << "%";
+    std::cout << "\nreconstruction SNR: " << juce::String (10.0 * std::log10 (ref / std::max (1e-12, err)), 1) << " dB\n";
+
+    const auto t2 = juce::Time::getMillisecondCounterHiRes();
+    auto withStems = separator::attachStems (*a, stems);
+    const auto t3 = juce::Time::getMillisecondCounterHiRes();
+    std::cout << "attach + sample kit: " << (t3 - t2) << " ms, one-shots found: " << withStems->sampleKit->numFound() << " (";
+    const char* vn[] = { "kick", "snare", "hat", "open hat", "rim" };
+    for (int v = 0; v < 5; ++v)
+    {
+        const auto& snd = withStems->sampleKit->sounds[(size_t) v];
+        std::cout << vn[v] << (snd.getNumSamples() > 0 ? " " + juce::String (1000.0 * snd.getNumSamples() / a->sampleRate, 0) + "ms" : " -") << (v < 4 ? ", " : "");
+        if (snd.getNumSamples() > 0) writeWav (outDir.getChildFile (juce::String ("oneshot_") + vn[v] + ".wav"), snd, a->sampleRate, 0, 0);
+    }
+    std::cout << ")\n";
+    float drumBefore = 0, drumAfter = 0;
+    for (auto d : a->beatDrumness) drumBefore += d;
+    for (auto d : withStems->beatDrumness) drumAfter += d;
+    std::cout << "mean drumness per beat: before " << drumBefore / a->beatDrumness.size() << ", from drum stem " << drumAfter / withStems->beatDrumness.size() << "\n";
+
+    for (int k : { 0, DrumKit::sampleKitNumber() })
+    {
+        GenParams p;
+        p.seed = 7; p.drumSeed = 11; p.kit = k;
+        auto r = generate (*withStems, p, {});
+        if (r == nullptr) { std::cerr << "generation failed\n"; return 1; }
+        std::cout << "beat: source " << r->sourceName << ", kit " << DrumKit::kitName (r->kit) << ", groove " << r->grooveName << "\n";
+        writeStem (*r, Stem::beat, outDir, "beat_kit" + juce::String (k));
+    }
+    return 0;
+}
+
+// Simulated user with a hidden taste: does the profile learn it, and does variety survive?
+static int tasteSim (const juce::File& in, int n, float amount)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    juce::String error;
+    auto a = loadAndAnalyse (in, fm, 44100.0, 70.0, {}, error);
+    if (a == nullptr) { std::cerr << error << "\n"; return 1; }
+
+    // the hidden taste: lazy groove, kit 3, euclidean or 3-3-2 hats, AABA or ABAB form
+    auto utility = [] (const std::map<juce::String, int>& d)
+    {
+        int u = 0;
+        if (d.at ("groove") == (int) Groove::lazy) ++u;
+        if (d.at ("kit") == 3) ++u;
+        if (d.at ("hats") == 5 || d.at ("hats") == 6) ++u;
+        if (d.at ("structure") == 2 || d.at ("structure") == 3) ++u;
+        return u;
+    };
+
+    const int reps = 4;
+    for (float amt : { 0.0f, 0.5f, amount })
+    {
+        std::vector<double> blockRate ((size_t) (n / 10), 0.0);
+        double combos = 0, aSources = 0;
+        Taste last;
+        for (int rep = 0; rep < reps; ++rep)
+        {
+            Taste taste;
+            std::set<juce::String> combosLate;
+            std::set<int> aLate;
+            for (int i = 0; i < n; ++i)
+            {
+                GenParams p;
+                p.seed = (juce::uint32) (100 + i * 17 + rep * 100003);
+                p.drumSeed = (juce::uint32) (900 + i * 29 + rep * 7919);
+                p.taste = amt;
+                auto r = generate (*a, p, {}, &taste);
+                if (r == nullptr) continue;
+                const auto& d = r->params.decisions;
+                const int u = utility (d);
+                const bool like = u >= 2;
+                if (i / 10 < (int) blockRate.size()) blockRate[(size_t) (i / 10)] += like ? 1.0 : 0.0;
+                taste.reward (d, like ? 1.0f : (u == 0 ? -1.0f : -0.3f));
+                if (i >= n - 20)
+                {
+                    combosLate.insert (juce::String (d.at ("kit")) + "/" + juce::String (d.at ("groove")) + "/" + juce::String (d.at ("hats")) + "/" + juce::String (d.at ("structure")));
+                    aLate.insert (d.at ("bar.A"));
+                }
+            }
+            combos += (double) combosLate.size() / reps;
+            aSources += (double) aLate.size() / reps;
+            last = taste;
+        }
+        std::cout << "taste amount " << amt << ": like rate per block of 10 (mean of " << reps << " runs):";
+        for (auto b : blockRate) std::cout << " " << juce::roundToInt (100.0 * b / (10.0 * reps)) << "%";
+        std::cout << "\n  last 20 beats: unique kit/groove/hats/form combos " << combos << " of 20, unique A sources " << aSources << "\n";
+        if (amt > 0.6f)
+            juce::File::getCurrentWorkingDirectory().getChildFile ("taste_sim.json").replaceWithText (juce::JSON::toString (last.toVar()));
+        if (amt > 0.6f)
+            for (auto& ins : last.insights (8))
+                std::cout << "  " << (ins.score > 0 ? "+ " : "- ") << ins.text << " (" << juce::String (ins.score, 2) << ")\n";
+    }
+    return 0;
+}
+
+// A recalled beat must not depend on the taste profile at recall time.
+static int recallTest (const juce::File& in)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    juce::String error;
+    auto a = loadAndAnalyse (in, fm, 44100.0, 70.0, {}, error);
+    if (a == nullptr) { std::cerr << error << "\n"; return 1; }
+    Taste taste;
+    juce::Random rng (5);
+    int same = 0, total = 0;
+    for (int i = 0; i < 12; ++i)
+    {
+        GenParams p;
+        p.seed = (juce::uint32) (40 + i);
+        p.drumSeed = (juce::uint32) (90 + i);
+        p.taste = 1.0f;
+        auto r1 = generate (*a, p, {}, &taste);
+        taste.reward (r1->params.decisions, rng.nextFloat() * 2 - 1);   // the taste changes
+        auto stored = GenParams::fromVar (juce::JSON::parse (juce::JSON::toString (r1->params.toVar())));
+        Taste other;   // completely different profile at recall time
+        auto r2 = generate (*a, stored, {}, &other);
+        bool equal = r1->beat.getNumSamples() == r2->beat.getNumSamples();
+        for (int ch = 0; equal && ch < 2; ++ch)
+            for (int n = 0; n < r1->beat.getNumSamples(); ++n)
+                if (r1->beat.getSample (ch, n) != r2->beat.getSample (ch, n)) { equal = false; break; }
+        same += equal ? 1 : 0;
+        ++total;
+    }
+    std::cout << "recall identical: " << same << " of " << total << "\n";
+    return same == total ? 0 : 1;
+}
+
 int main (int argc, char* argv[])
 {
     juce::StringArray args;
@@ -168,6 +350,18 @@ int main (int argc, char* argv[])
     if (args[0] == "variety" && args.size() >= 2)
         return variety (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),
                         args.size() > 2 ? args[2].getIntValue() : 30, args[3] != "off");
+
+    if (args[0] == "separate" && args.size() >= 3)
+        return separateCmd (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),
+                            juce::File::getCurrentWorkingDirectory().getChildFile (args[2]));
+
+    if (args[0] == "recall-test" && args.size() >= 2)
+        return recallTest (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]));
+
+    if (args[0] == "taste-sim" && args.size() >= 2)
+        return tasteSim (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),
+                         args.size() > 2 ? args[2].getIntValue() : 80,
+                         args.size() > 3 ? (float) args[3].getDoubleValue() : 0.6f);
 
     std::cout << "usage:\n  BeatFlipCli make-test <out.wav> <bpm> <seconds> [offset]\n"
                  "  BeatFlipCli run <in> <outDir> [seed] [beat|chops] [kit] [bpm]\n";

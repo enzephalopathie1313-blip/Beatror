@@ -182,14 +182,33 @@ namespace
 
 int DrumKit::numKits() { return kitCount; }
 
+static juce::AudioBuffer<float> resampleMono (const juce::AudioBuffer<float>& in, double from, double to)
+{
+    const double ratio = from / to;
+    const int outLen = std::max (1, (int) (in.getNumSamples() / ratio));
+    juce::AudioBuffer<float> out (1, outLen);
+    const float* src = in.getReadPointer (0);
+    for (int i = 0; i < outLen; ++i)
+    {
+        const double pos = i * ratio;
+        const int i0 = (int) pos;
+        const float f = (float) (pos - i0);
+        const float a = src[std::min (i0, in.getNumSamples() - 1)], b = src[std::min (i0 + 1, in.getNumSamples() - 1)];
+        out.setSample (0, i, a + (b - a) * f);
+    }
+    return out;
+}
+
 juce::String DrumKit::kitName (int kitNumber)
 {
+    if (kitNumber == sampleKitNumber()) return "Sample";
     return kits[juce::jlimit (1, kitCount, kitNumber) - 1].name;
 }
 
-DrumKit::DrumKit (int kitNumber, double sr)
+DrumKit::DrumKit (int kitNumber, double sr, const SampleKitSounds* fromSample)
 {
-    const auto& k = kits[juce::jlimit (1, kitCount, kitNumber) - 1];
+    const bool useSample = kitNumber == sampleKitNumber() && fromSample != nullptr;
+    const auto& k = kits[(useSample ? 1 : juce::jlimit (1, kitCount, kitNumber)) - 1];
     sounds[kick]      = synthKick (sr, k);
     sounds[snare]     = synthSnare (sr, k);
     sounds[hatClosed] = synthHat (sr, k, k.hatDecay);
@@ -202,6 +221,23 @@ DrumKit::DrumKit (int kitNumber, double sr)
     sounds[hatOpen].applyGain (k.hatGain * 0.8f);
     sounds[rim].applyGain (0.35f);
     swing = k.swing;
+
+    if (useSample)
+    {
+        for (int v = 0; v < numDrumVoices; ++v)
+        {
+            const auto& src = fromSample->sounds[(size_t) v];
+            if (src.getNumSamples() == 0) continue;
+            sounds[(size_t) v] = std::abs (fromSample->sampleRate - sr) > 0.5 ? resampleMono (src, fromSample->sampleRate, sr) : src;
+        }
+        // no open hat in the sample: a longer, quieter closed hat
+        if (fromSample->sounds[hatOpen].getNumSamples() == 0 && fromSample->sounds[hatClosed].getNumSamples() > 0)
+        {
+            sounds[hatOpen] = sounds[hatClosed];
+            sounds[hatOpen].applyGain (0.8f);
+        }
+        swing = 0.56f;
+    }
 }
 
 void DrumKit::render (const std::vector<DrumHit>& hits, juce::AudioBuffer<float>& out) const

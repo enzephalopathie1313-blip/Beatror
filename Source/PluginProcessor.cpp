@@ -2,6 +2,8 @@
 #include "PluginEditor.h"
 #include "Engine/Analysis.h"
 #include "Engine/Generator.h"
+#include "Engine/Separator.h"
+#include "Engine/DrumSynth.h"
 
 BeatFlipProcessor::BeatFlipProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
@@ -13,15 +15,20 @@ BeatFlipProcessor::BeatFlipProcessor()
     gainSmoothed.setCurrentAndTargetValue (1.0f);
     drumSmoothed.reset (hostRate, 0.05);
     drumSmoothed.setCurrentAndTargetValue (1.0f);
+    autoSeparate = settings().getBoolValue ("autoSeparate", true);
     params.seed = newSeed();
     params.drumSeed = newSeed();
+    taste.fromVar (juce::JSON::parse (tasteFile()));
 }
 
 BeatFlipProcessor::~BeatFlipProcessor()
 {
     alive->store (false);
     ++jobCounter;
+    ++sepJob;
+    download.reset();
     pool.removeAllJobs (true, 10000);
+    sepPool.removeAllJobs (true, 30000);
 }
 
 juce::uint32 BeatFlipProcessor::newSeed()
@@ -146,6 +153,7 @@ void BeatFlipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         pos += 1.0;
     }
     playPos = pos;
+    samplesPlayedThisBeat += numOut;
 }
 
 //==============================================================================
@@ -200,6 +208,7 @@ void BeatFlipProcessor::loadSampleThen (const juce::File& file, std::function<vo
             }
             analysis = a;
             setBusy (Busy::idle, {});
+            onAnalysisLoaded();
             if (then) then();
         });
         return juce::ThreadPoolJob::jobHasFinished;
@@ -208,15 +217,36 @@ void BeatFlipProcessor::loadSampleThen (const juce::File& file, std::function<vo
 
 void BeatFlipProcessor::generateNew()
 {
+    noteLeavingCurrentBeat();
     params.seed = newSeed();
     params.drumSeed = newSeed();
+    params.decisions.clear();
     startGenerate (params, {}, GenKind::fresh, true);
+}
+
+/** Decisions of one half (drums or sample) of a beat. */
+static std::map<juce::String, int> decisionsOf (const std::map<juce::String, int>& all, bool drums)
+{
+    std::map<juce::String, int> out;
+    for (auto& [k, v] : all)
+        if (k != "sampleKey" && bf::Taste::isDrumDecision (k) == drums)
+            out[k] = v;
+    return out;
 }
 
 void BeatFlipProcessor::rerollDrums()
 {
     auto p = params;
-    if (render != nullptr) { p.seed = render->params.seed; p.avoidBars = render->params.avoidBars; }
+    p.decisions.clear();
+    if (render != nullptr)
+    {
+        // the user keeps the sample part and rejects the drums
+        feedback (currentEntryId, "rerollDrums", -0.4f, bf::Taste::Part::drums);
+        feedback (currentEntryId, "keptSample", 0.3f, bf::Taste::Part::sample);
+        p.seed = render->params.seed;
+        p.avoidBars = render->params.avoidBars;
+        p.decisions = decisionsOf (render->params.decisions, false);
+    }
     p.drumSeed = newSeed();
     params.drumSeed = p.drumSeed;
     startGenerate (p, {}, GenKind::fresh, true);
@@ -225,7 +255,14 @@ void BeatFlipProcessor::rerollDrums()
 void BeatFlipProcessor::rerollChops()
 {
     auto p = params;
-    if (render != nullptr) p.drumSeed = render->params.drumSeed;
+    p.decisions.clear();
+    if (render != nullptr)
+    {
+        feedback (currentEntryId, "rerollChops", -0.4f, bf::Taste::Part::sample);
+        feedback (currentEntryId, "keptDrums", 0.3f, bf::Taste::Part::drums);
+        p.drumSeed = render->params.drumSeed;
+        p.decisions = decisionsOf (render->params.decisions, true);
+    }
     p.seed = newSeed();
     params.seed = p.seed;
     startGenerate (p, {}, GenKind::fresh, true);
@@ -233,7 +270,10 @@ void BeatFlipProcessor::rerollChops()
 
 void BeatFlipProcessor::mutate()
 {
+    feedback (currentEntryId, "mutate", 0.15f);
+    noteLeavingCurrentBeat();
     auto p = render != nullptr ? render->params : params;
+    p.decisions.clear();
     auto& rng = juce::Random::getSystemRandom();
 
     // always change something about the material
@@ -274,11 +314,17 @@ void BeatFlipProcessor::rerender()
     p.seed = render->params.seed;
     p.drumSeed = render->params.drumSeed;
     p.avoidBars = render->params.avoidBars;
+    p.decisions = render->params.decisions;   // tweaking settings must not re-roll the automatic choices
     startGenerate (p, currentEntryId, GenKind::rerender, isPlaying());
 }
 
 void BeatFlipProcessor::recall (const HistoryEntry& entry)
 {
+    if (entry.id != currentEntryId)
+    {
+        noteLeavingCurrentBeat();
+        feedback (entry.id, "recall", 0.3f);
+    }
     const juce::File f (entry.samplePath);
     const auto p = entry.params;
     const auto id = entry.id;
@@ -321,11 +367,13 @@ void BeatFlipProcessor::startGenerate (bf::GenParams p, const juce::String& exis
 
     auto aliveFlag = alive;
     auto a = analysis;
+    auto tasteSnapshot = std::make_shared<bf::Taste> (taste);
 
-    pool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, a, p, job, aliveFlag, existingId, kind, autoplay, path]
+    pool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, a, p, job, aliveFlag, existingId, kind, autoplay, path, tasteSnapshot]
     {
         std::shared_ptr<const bf::Render> r = bf::generate (*a, p,
-            [this, job, aliveFlag] { return ! aliveFlag->load() || jobCounter.load() != job; });
+            [this, job, aliveFlag] { return ! aliveFlag->load() || jobCounter.load() != job; },
+            tasteSnapshot.get());
 
         juce::MessageManager::callAsync ([this, aliveFlag, a, r, job, existingId, kind, autoplay, path]
         {
@@ -366,6 +414,7 @@ void BeatFlipProcessor::startGenerate (bf::GenParams p, const juce::String& exis
             currentEntryId = e.id;
 
             const double oldPos = playPos.load();
+            if (kind != GenKind::rerender) samplesPlayedThisBeat = 0;
             setRender (r);
             if (kind == GenKind::rerender)
                 playPos = std::fmod (oldPos, std::max (1.0, getPreviewLength()));
@@ -457,6 +506,8 @@ juce::File BeatFlipProcessor::getStemFile (bf::Stem stem)
         stemFilesDrumLevel = level;
     }
 
+    feedback (currentEntryId, "used", 0.8f);   // dragged into the DAW: the strongest implicit "like"
+
     auto it = stemFiles.find ((int) stem);
     if (it != stemFiles.end() && it->second.existsAsFile())
         return it->second;
@@ -477,6 +528,7 @@ juce::File BeatFlipProcessor::getStemFile (bf::Stem stem)
 bool BeatFlipProcessor::exportAll (const juce::File& folder)
 {
     if (render == nullptr) return false;
+    feedback (currentEntryId, "used", 0.8f);
     bool ok = true;
     const float g = juce::Decibels::decibelsToGain (drumLevelDb.load(), -60.0f);
     for (auto s : { bf::Stem::beat, bf::Stem::noDrums, bf::Stem::drums, bf::Stem::chops, bf::Stem::chopsMidi, bf::Stem::drumsMidi })
@@ -521,6 +573,7 @@ void BeatFlipProcessor::setStateInformation (const void* data, int size)
     auto apply = [this, x = *xml]
     {
         params = bf::GenParams::fromVar (juce::JSON::parse (x.getStringAttribute ("params")));
+        params.decisions.clear();
         ++paramsVersion;
         outGainDb = (float) x.getDoubleAttribute ("gain", 0.0);
         drumLevelDb = (float) x.getDoubleAttribute ("drumLevel", 0.0);
@@ -560,6 +613,244 @@ void BeatFlipProcessor::setStateInformation (const void* data, int size)
         auto aliveFlag = alive;
         juce::MessageManager::callAsync ([aliveFlag, apply] { if (aliveFlag->load()) apply(); });
     }
+}
+
+//==============================================================================
+// AI stems
+void BeatFlipProcessor::setStemState (StemState st, const juce::String& message)
+{
+    stemState = st;
+    stemMessage = message;
+    sendChangeMessage();
+}
+
+void BeatFlipProcessor::setAutoSeparate (bool b)
+{
+    autoSeparate = b;
+    settings().setValue ("autoSeparate", b);
+    settings().saveIfNeeded();
+    if (b && analysis != nullptr && analysis->stems == nullptr && stemState != StemState::separating)
+        startSeparation();
+}
+
+void BeatFlipProcessor::onAnalysisLoaded()
+{
+    const int job = ++sepJob;
+    auto a = analysis;
+    if (a == nullptr) return;
+    if (a->stems != nullptr) { setStemState (StemState::ready); return; }
+
+    setStemState (StemState::loadingCache, "LOADING STEMS");
+    auto aliveFlag = alive;
+    sepPool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, a, job, aliveFlag]
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        auto cached = bf::separator::loadCached (a->file, fm);
+        std::shared_ptr<const bf::Analysis> withStems;
+        if (cached != nullptr && aliveFlag->load() && sepJob.load() == job)
+            withStems = bf::separator::attachStems (*a, cached);
+
+        juce::MessageManager::callAsync ([this, aliveFlag, a, job, withStems]
+        {
+            if (! aliveFlag->load() || job != sepJob.load()) return;
+            if (withStems != nullptr) { finishStems (withStems, a); return; }
+            if (autoSeparate) startSeparation();
+            else setStemState (StemState::off);
+        });
+        return juce::ThreadPoolJob::jobHasFinished;
+    }));
+}
+
+void BeatFlipProcessor::startSeparation()
+{
+    auto a = analysis;
+    if (a == nullptr) return;
+    if (a->stems != nullptr) { setStemState (StemState::ready); return; }
+    if (download != nullptr) return;
+
+    const auto model = bf::separator::findModel();
+    if (! model.existsAsFile())
+    {
+        setStemState (StemState::noModel, "AI MODEL NOT INSTALLED");
+        return;
+    }
+
+    const int job = ++sepJob;
+    stemProgress = 0.0f;
+    setStemState (StemState::separating, "SEPARATING STEMS");
+    auto aliveFlag = alive;
+    sepPool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, a, job, aliveFlag, model]
+    {
+        juce::String err;
+        auto stems = bf::separator::separate (model, a->audio, a->sampleRate, [this, job, aliveFlag] (float p)
+        {
+            stemProgress = p;
+            return aliveFlag->load() && sepJob.load() == job;
+        }, err);
+
+        std::shared_ptr<const bf::Analysis> withStems;
+        if (stems != nullptr && aliveFlag->load() && sepJob.load() == job)
+        {
+            bf::separator::saveCache (a->file, *stems);
+            withStems = bf::separator::attachStems (*a, stems);
+        }
+
+        juce::MessageManager::callAsync ([this, aliveFlag, a, job, withStems, err]
+        {
+            if (! aliveFlag->load() || job != sepJob.load()) return;
+            if (withStems != nullptr) finishStems (withStems, a);
+            else setStemState (StemState::failed, err.toUpperCase());
+        });
+        return juce::ThreadPoolJob::jobHasFinished;
+    }));
+}
+
+void BeatFlipProcessor::cancelSeparation()
+{
+    ++sepJob;
+    if (download != nullptr)
+    {
+        download.reset();
+        downloadTemp.deleteFile();
+    }
+    setStemState (StemState::off, "CANCELLED");
+}
+
+void BeatFlipProcessor::finishStems (std::shared_ptr<const bf::Analysis> withStems, std::shared_ptr<const bf::Analysis> basedOn)
+{
+    if (analysis != basedOn)   // the sample was reloaded meanwhile
+        return;
+    analysis = withStems;
+    const int found = withStems->sampleKit != nullptr ? withStems->sampleKit->numFound() : 0;
+    setStemState (StemState::ready, "STEMS READY, " + juce::String (found) + " ONE-SHOTS FOUND");
+
+    // re-render the current beat with the stems (same seeds, let it pick the source and kit again)
+    if (render != nullptr && busy == Busy::idle
+        && (params.source != bf::Source::full || params.kit == bf::DrumKit::sampleKitNumber()))
+    {
+        auto p = params;
+        p.seed = render->params.seed;
+        p.drumSeed = render->params.drumSeed;
+        p.avoidBars = render->params.avoidBars;
+        p.decisions = render->params.decisions;
+        for (auto it = p.decisions.begin(); it != p.decisions.end();)
+            it = (it->first == "source" || it->first == "kit" || it->first.startsWith ("bar.")) ? p.decisions.erase (it) : std::next (it);
+        startGenerate (p, currentEntryId, GenKind::rerender, isPlaying());
+    }
+}
+
+void BeatFlipProcessor::downloadModel()
+{
+    if (download != nullptr) return;
+    const auto target = bf::separator::userModelFile();
+    target.getParentDirectory().createDirectory();
+    downloadTemp = target.getSiblingFile (target.getFileName() + ".part");
+    downloadTemp.deleteFile();
+    stemProgress = 0.0f;
+    setStemState (StemState::downloading, "DOWNLOADING AI MODEL (84 MB)");
+    download = bf::separator::modelUrl().downloadToFile (downloadTemp, juce::URL::DownloadTaskOptions().withListener (&downloadListener));
+    if (download == nullptr)
+        setStemState (StemState::failed, "DOWNLOAD FAILED. PUT " + bf::separator::modelFileName().toUpperCase() + " INTO " + target.getParentDirectory().getFullPathName());
+}
+
+void BeatFlipProcessor::DownloadListener::progress (juce::URL::DownloadTask*, juce::int64 done, juce::int64 total)
+{
+    owner.stemProgress = (float) done / (float) std::max<juce::int64> (1, total > 0 ? total : bf::separator::modelSizeBytes());
+}
+
+void BeatFlipProcessor::DownloadListener::finished (juce::URL::DownloadTask* task, bool success)
+{
+    const bool ok = success && ! task->hadError() && task->statusCode() < 400;
+    auto aliveFlag = owner.alive;
+    auto* self = &owner;
+    juce::MessageManager::callAsync ([self, aliveFlag, ok]
+    {
+        if (! aliveFlag->load()) return;
+        self->download.reset();
+        const auto target = bf::separator::userModelFile();
+        if (ok && self->downloadTemp.getSize() > bf::separator::modelSizeBytes() / 2 && self->downloadTemp.moveFileTo (target))
+        {
+            self->setStemState (StemState::off, "MODEL INSTALLED");
+            self->startSeparation();
+        }
+        else
+        {
+            self->downloadTemp.deleteFile();
+            self->setStemState (StemState::failed, "DOWNLOAD FAILED. PUT " + bf::separator::modelFileName().toUpperCase()
+                                                   + " INTO " + target.getParentDirectory().getFullPathName());
+        }
+    });
+}
+
+//==============================================================================
+// taste
+juce::File BeatFlipProcessor::tasteFile()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("BeatFlip").getChildFile ("taste.json");
+}
+
+void BeatFlipProcessor::saveTaste()
+{
+    tasteFile().getParentDirectory().createDirectory();
+    tasteFile().replaceWithText (juce::JSON::toString (taste.toVar()));
+}
+
+void BeatFlipProcessor::resetTaste()
+{
+    taste.reset();
+    feedbackGiven.clear();
+    saveTaste();
+    sendChangeMessage();
+}
+
+void BeatFlipProcessor::feedback (const juce::String& entryId, const juce::String& kind, float amount, bf::Taste::Part part)
+{
+    if (entryId.isEmpty()) return;
+    const auto* e = history.find (entryId);
+    if (e == nullptr || e->params.decisions.empty()) return;
+    auto& given = feedbackGiven[entryId];
+    if (given.count (kind)) return;
+    given.insert (kind);
+    taste.reward (e->params.decisions, amount, part);
+    saveTaste();
+    sendChangeMessage();
+}
+
+void BeatFlipProcessor::noteLeavingCurrentBeat()
+{
+    if (render == nullptr || currentEntryId.isEmpty()) return;
+    const double secs = (double) samplesPlayedThisBeat.load() / std::max (1.0, hostRate);
+    const auto& given = feedbackGiven[currentEntryId];
+    if (secs < 4.0 && given.empty())
+        feedback (currentEntryId, "skip", -0.25f);      // skipped almost immediately
+    else if (secs >= 30.0)
+        feedback (currentEntryId, "listened", 0.2f);    // listened for a while
+}
+
+void BeatFlipProcessor::toggleFavourite (const juce::String& id)
+{
+    const auto* e = history.find (id);
+    if (e == nullptr) return;
+    const bool nowFavourite = ! e->favourite;
+    // a star is +1; removing it takes the like back
+    feedbackGiven[id].erase (nowFavourite ? "unstar" : "star");
+    feedback (id, nowFavourite ? "star" : "unstar", nowFavourite ? 1.0f : -1.0f);
+    history.toggleFavourite (id);
+}
+
+void BeatFlipProcessor::deleteEntry (const juce::String& id)
+{
+    feedback (id, "delete", -0.6f);
+    history.remove (id);
+}
+
+void BeatFlipProcessor::nope()
+{
+    if (render == nullptr) return;
+    feedback (currentEntryId, "nope", -1.0f);
+    feedbackGiven[currentEntryId].insert ("skip");
+    generateNew();
 }
 
 juce::AudioProcessorEditor* BeatFlipProcessor::createEditor()
