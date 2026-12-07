@@ -1,4 +1,5 @@
 #include "Export.h"
+#include "MasterBus.h"
 #include <cmath>
 
 namespace bf
@@ -146,6 +147,12 @@ juce::File writeStem (const Render& render, Stem stem, const juce::File& folder,
             juce::AudioBuffer<float> mix (render.noDrums);
             for (int ch = 0; ch < mix.getNumChannels(); ++ch)
                 mix.addFrom (ch, 0, render.drums, ch, 0, mix.getNumSamples(), drumGain);
+            {
+                MasterBus bus;
+                bus.prepare (render.sampleRate);
+                bus.setDriveDb (render.busDriveDb);
+                bus.process (mix);
+            }
             const float peak = mix.getMagnitude (0, mix.getNumSamples());
             if (peak > 0.99f) mix.applyGain (0.99f / peak);
             return writeWav (f, mix, render.sampleRate, render.bpm, beats) ? f : juce::File();

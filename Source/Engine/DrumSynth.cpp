@@ -81,8 +81,12 @@ void DrumKit::render (const std::vector<DrumHit>& hits, juce::AudioBuffer<float>
         if (n <= 0) continue;
 
         const bool isHat = hit.voice == hatClosed || hit.voice == hatOpen;
-        const float gL = hit.velocity * (isHat ? (1.0f - pan) : 1.0f);
-        const float gR = hit.velocity * (isHat ? (1.0f + pan) * 0.9f : 1.0f);
+        // balance of the voices, measured on the reference beats: the kick leads (~8 dB over
+        // the snare at the low end), hats sit back
+        static constexpr float voiceGain[numDrumVoices] = { 1.26f, 1.0f, 0.84f, 0.84f, 0.9f };
+        const float v = hit.velocity * voiceGain[hit.voice];
+        const float gL = v * (isHat ? (1.0f - pan) : 1.0f);
+        const float gR = v * (isHat ? (1.0f + pan) * 0.9f : 1.0f);
         const auto* src = s.getReadPointer (0);
         auto* l = out.getWritePointer (0, start);
         auto* r = out.getWritePointer (1, start);

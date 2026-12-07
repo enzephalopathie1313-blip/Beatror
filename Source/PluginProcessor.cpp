@@ -65,6 +65,8 @@ void BeatFlipProcessor::prepareToPlay (double sampleRate, int)
     hostRate = sampleRate;
     gainSmoothed.reset (sampleRate, 0.05);
     drumSmoothed.reset (sampleRate, 0.05);
+    bus.prepare (sampleRate);
+    busRender = nullptr;
 
     if (rateChanged)
     {
@@ -153,6 +155,13 @@ void BeatFlipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int numOut = buffer.getNumSamples();
     const int outCh = buffer.getNumChannels();
     const int srcCh = src.getNumChannels();
+    if (busRender != &r || std::abs (busDrive - r.busDriveDb) > 1.0e-4f)
+    {
+        busDrive = r.busDriveDb;
+        busRender = &r;
+        bus.reset();
+        bus.setDriveDb (r.busDriveDb);
+    }
 
     for (int i = 0; i < numOut; ++i)
     {
@@ -164,13 +173,19 @@ void BeatFlipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         }
         const float g = gainSmoothed.getNextValue();
         const float dg = drumSmoothed.getNextValue();
-        for (int ch = 0; ch < outCh; ++ch)
+        if (mixBeat)
         {
-            const int c = std::min (ch, srcCh - 1);
-            float v = src.getSample (c, p);
-            if (mixBeat) v += r.drums.getSample (c, p) * dg;
-            buffer.addSample (ch, i, v * g);
+            // beat = sample + drums at the live level, through the master bus
+            const int c1 = std::min (1, srcCh - 1);
+            float l = src.getSample (0, p) + r.drums.getSample (0, p) * dg;
+            float rr = src.getSample (c1, p) + r.drums.getSample (std::min (1, r.drums.getNumChannels() - 1), p) * dg;
+            bus.process (l, rr);
+            buffer.addSample (0, i, l * g);
+            if (outCh > 1) buffer.addSample (1, i, rr * g);
         }
+        else
+            for (int ch = 0; ch < outCh; ++ch)
+                buffer.addSample (ch, i, src.getSample (std::min (ch, srcCh - 1), p) * g);
         pos += 1.0;
     }
     playPos = pos;

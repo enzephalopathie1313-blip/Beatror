@@ -160,7 +160,8 @@ struct Render
     double samplesPerBeat = 0;
     juce::String grooveName, structure;
 
-    juce::AudioBuffer<float> beat;      // full mix (drums at 0 dB)
+    juce::AudioBuffer<float> beat;      // full mix (drums at 0 dB), through the master bus
+    float busDriveDb = 0.0f;            // drive of the master bus for this beat (see MasterBus)
     juce::AudioBuffer<float> noDrums;   // sample part only
     juce::AudioBuffer<float> drums;     // drums only (beat = noDrums + drums)
     juce::AudioBuffer<float> chops;     // every distinct chop, back to back

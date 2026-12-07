@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Engine/MasterBus.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "Engine/Types.h"
@@ -229,6 +231,9 @@ private:
     std::atomic<float> outGainDb { 0.0f }, drumLevelDb { 0.0f };
     std::atomic<int> previewStem { 0 };
     juce::SmoothedValue<float> gainSmoothed, drumSmoothed;
+    bf::MasterBus bus;                        // live master bus of the Beat preview (audio thread)
+    const bf::Render* busRender = nullptr;    // the render the bus was last set up for
+    float busDrive = 0.0f;
 
     double hostRate = 44100.0;
     double minBpm = 70.0;

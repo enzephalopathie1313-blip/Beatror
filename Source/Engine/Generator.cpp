@@ -1,4 +1,5 @@
 #include "Generator.h"
+#include "MasterBus.h"
 #include "UserKits.h"
 #include "DrumSynth.h"
 #include "Taste.h"
@@ -1276,19 +1277,53 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
             hp.processSamples (sample.getWritePointer (ch), outLen);
         }
 
+    // warm, wide sample under the drums (like the records this is made for): the top above
+    // ~6 kHz rolls off at 24 dB/oct so the hats own it, and the side of the mids gets a lift
+    if (drumsOn)
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            for (int stage = 0; stage < 2; ++stage)
+            {
+                juce::IIRFilter lp;
+                lp.setCoefficients (juce::IIRCoefficients::makeLowPass (sr, 6000.0, stage == 0 ? 0.54 : 1.31));
+                lp.processSamples (sample.getWritePointer (ch), outLen);
+            }
+        // M/S: side x1.4 above ~250 Hz (the low end stays in the middle)
+        juce::IIRFilter sideHp;
+        sideHp.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 250.0, 0.7));
+        auto* L = sample.getWritePointer (0);
+        auto* R = sample.getWritePointer (1);
+        for (int i = 0; i < outLen; ++i)
+        {
+            const float m = 0.5f * (L[i] + R[i]);
+            float sd = 0.5f * (L[i] - R[i]);
+            sd += 0.4f * sideHp.processSingleSampleRaw (sd);
+            L[i] = m + sd;
+            R[i] = m - sd;
+        }
+    }
+
     if (drumsOn && params.ducking && ! kickTimes.empty())
     {
+        // sidechain pump, shaped after the reference records: about -7 dB right on the kick,
+        // held for ~90 ms, back by ~380 ms (raised-cosine release)
         std::vector<float> duck ((size_t) outLen, 1.0f);
-        const double rel = 0.09 * sr, att = 0.004 * sr;
+        const int att = (int) (0.005 * sr), hold = (int) (0.090 * sr), rel = (int) (0.290 * sr);
+        const float depth = juce::Decibels::decibelsToGain (-7.0f);
         for (double kt : kickTimes)
         {
-            const int s = (int) kt;
-            for (int n = 0; n < (int) (rel * 4); ++n)
+            const int s = (int) kt - att / 2;     // start a touch early so the kick's attack is free
+            for (int n = 0; n < att + hold + rel; ++n)
             {
                 const int i = s + n;
+                if (i < 0) continue;
                 if (i >= outLen) break;
-                const double env = (n < att ? n / att : 1.0) * std::exp (-(n - att > 0 ? n - att : 0) / rel);
-                duck[(size_t) i] = std::min (duck[(size_t) i], (float) (1.0 - 0.3 * env));
+                double shape;
+                if (n < att) shape = (double) n / att;
+                else if (n < att + hold) shape = 1.0;
+                else shape = 0.5 * (1.0 + std::cos (juce::MathConstants<double>::pi * (n - att - hold) / rel));
+                const float g = (float) (1.0 - (1.0 - depth) * shape);
+                duck[(size_t) i] = std::min (duck[(size_t) i], g);
             }
         }
         for (int ch = 0; ch < 2; ++ch)
@@ -1336,6 +1371,15 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     const float peak = std::max (r->beat.getMagnitude (0, outLen), 1.0e-6f);
     const float g = std::min (4.0f, 0.89f / peak);
     for (auto* b : { &r->beat, &r->noDrums, &r->drums }) b->applyGain (g);
+
+    // master bus on the full mix: glue, warmth and loudness
+    r->busDriveDb = MasterBus::findDrive (r->beat, sr);
+    {
+        MasterBus bus;
+        bus.prepare (sr);
+        bus.setDriveDb (r->busDriveDb);
+        bus.process (r->beat);
+    }
 
     //==========================================================================
     // chops: merge continuous plain half-beat slots (within a bar) into chops
