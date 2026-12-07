@@ -2,25 +2,25 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
-/** "Lab instrument" look: near-black olive, acid lime, hot magenta, monospace labels. */
+/** Minimal look: neutral graphite, one warm accent, plain sans text, no outlines. */
 namespace theme
 {
-    inline const juce::Colour bg       { 0xff0b0d0a };
-    inline const juce::Colour panel    { 0xff131711 };
-    inline const juce::Colour panel2   { 0xff1c2119 };
-    inline const juce::Colour outline  { 0xff2b3327 };
-    inline const juce::Colour text     { 0xffe8efdf };
-    inline const juce::Colour dim      { 0xff7c8875 };
-    inline const juce::Colour accent   { 0xffc6f135 };   // acid lime: generate, play, selection
-    inline const juce::Colour accent2  { 0xffff3e8a };   // hot magenta: lab, mutate
-    inline const juce::Colour lcd      { 0xff081007 };
-    inline const juce::Colour lcdText  { 0xffb8ee3a };
+    inline const juce::Colour bg       { 0xff111113 };
+    inline const juce::Colour panel    { 0xff18181b };
+    inline const juce::Colour panel2   { 0xff222226 };
+    inline const juce::Colour outline  { 0xff2c2c31 };
+    inline const juce::Colour text     { 0xffeeeef0 };
+    inline const juce::Colour dim      { 0xff85858f };
+    inline const juce::Colour accent   { 0xfff0b14a };   // warm amber: generate, play, selection
+    inline const juce::Colour accent2  { 0xffe8746a };   // soft coral: like, errors
+    inline const juce::Colour lcd      { 0xff151517 };   // waveform background
+    inline const juce::Colour lcdText  { 0xffd9d9de };
 
     juce::Colour sectionColour (char letter);
     juce::Font font (float height, bool bold = false);
     juce::Font mono (float height, bool bold = false);
 
-    /** Panel with a numbered module caption, e.g. "02 // ENGINE". */
+    /** Plain rounded panel (the caption is ignored: kept for older call sites). */
     void drawModule (juce::Graphics&, juce::Rectangle<int>, const juce::String& caption, juce::Colour captionColour);
 
     class LookAndFeel : public juce::LookAndFeel_V4

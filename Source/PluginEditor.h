@@ -138,6 +138,7 @@ private:
     void showKits (bool);
     void setProMode (bool);
     void addMyKit();
+    void showHistory (bool);
     bool proMode = false;
     float uiScale = 1.0f;
     void layout();
@@ -150,27 +151,28 @@ private:
     Logo logo;
     juce::TextButton modeBeat { "Beat" }, modeChops { "Chops" };
     LcdDisplay lcd;
-    juce::TextButton settingsBtn { "Settings" }, kitsBtn { "Kits" }, libraryBtn { "Library" };
+    juce::TextButton settingsBtn { "Settings" }, kitsBtn { "Kits" }, libraryBtn { "Library" }, historyBtn { "History" };
     IconButton likeBtn { IconButton::Icon::heart }, nopeBtn { IconButton::Icon::cross };
 
     IconButton toStart { IconButton::Icon::toStart }, prevBtn { IconButton::Icon::prev },
                playBtn { IconButton::Icon::play }, nextBtn { IconButton::Icon::next }, toEnd { IconButton::Icon::toEnd };
-    juce::TextButton loopBtn { "Loop" }, syncBtn { "Sync" }, liveBtn { "Live" }, proBtn { "Pro" };
-    juce::Label outLabel { {}, "OUT" }, outValue, drumLabel { {}, "DRUMS" }, drumValue;
+    juce::TextButton loopBtn { "Loop" }, syncBtn { "Host sync" }, liveBtn { "Live" }, proBtn { "More" };
+    juce::Label outLabel { {}, "Output" }, outValue, drumLabel { {}, "Drum level" }, drumValue;
     juce::Slider outSlider, drumSlider;
 
-    juce::TextButton loadBtn { "Load" }, generateBtn { "Generate" }, mutateBtn { "Mutate" },
+    juce::TextButton loadBtn { "Open" }, generateBtn { "Generate" }, mutateBtn { "Mutate" },
                      rerollDrumsBtn { "New drums" }, rerollChopsBtn { "New chops" };
     juce::Label fileLabel;
     StemsBadge stemsBadge;
 
-    juce::Label drumsLabel { {}, "DRUMS" }, bpmLabel { {}, "BPM" }, loopLabel { {}, "LOOP" },
-                varLabel { {}, "VARIATION" }, secLabel { {}, "FORM" }, grooveLabel { {}, "GROOVE" },
-                lengthLabel { {}, "LENGTH" }, outputLabel { {}, "OUTPUT" }, sourceLabel { {}, "SOURCE" };
-    juce::TextButton drumsKit { "Kit" }, drumsBreak { "Brk" }, drumsOff { "Off" };
+    juce::Label drumsLabel { {}, "Drums" }, bpmLabel { {}, "Tempo" }, loopLabel { {}, "Loop" },
+                varLabel { {}, "Fills" }, secLabel { {}, "Form" }, grooveLabel { {}, "Groove" },
+                lengthLabel { {}, "Bars" }, outputLabel { {}, "Width" }, sourceLabel { {}, "Source" },
+                styleLabel { {}, "Drum style" };
+    juce::TextButton drumsKit { "Kit" }, drumsBreak { "Break" }, drumsOff { "Off" };
     juce::ComboBox kitBox, bpmBox, loopBox, varBox, secBox, grooveBox, lengthBox, sourceBox;
-    juce::TextButton stereoBtn { "St" }, monoBtn { "Mono" };
-    juce::Label pitchLabel { {}, "PITCH" }, pitchValue;
+    juce::TextButton stereoBtn { "Stereo" }, monoBtn { "Mono" };
+    juce::Label pitchLabel { {}, "Pitch" }, pitchValue;
     juce::Slider pitchSlider;
     juce::TextButton pitchTape { "Tape" }, pitchKey { "Key" };
 
@@ -181,7 +183,7 @@ private:
     OverviewView overview;
 
     std::vector<std::unique_ptr<StemButton>> stemButtons;
-    juce::TextButton exportBtn { "Export" };
+    juce::TextButton exportBtn { "Export all" };
     juce::Label statusLabel;
 
     HistoryPanel historyPanel;
@@ -189,14 +191,14 @@ private:
     KitEditor kitEditor;
 
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> engineModule, labModule, outputModule;
+    juce::Rectangle<int> engineModule, labModule, outputModule, stageArea;
     bool dropHover = false;
     bool wasPlaying = false;
     int seenParamsVersion = -1;
     juce::uint32 rerenderAt = 0;
     int devTicks = -1;
     int seenKitsVersion = -1;
-    static constexpr int manageKitsItem = 2000000, addKitItem = 2000001;
+    static constexpr int manageKitsItem = 2000000, addKitItem = 2000001, noDrumsItem = 2000002;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatFlipEditor)
 };

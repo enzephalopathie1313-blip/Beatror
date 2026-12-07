@@ -58,7 +58,7 @@ private:
 
     BeatFlipProcessor& proc;
     juce::ListBox list;
-    juce::TextButton newBtn { "New" }, importBtn { "Import folder" }, sampleBtn { "Save SAMPLE kit" },
+    juce::TextButton newBtn { "New" }, importBtn { "Import folder" }, sampleBtn { "Kit from sample" },
                      deleteBtn { "Delete" }, folderBtn { "Open folder" }, rescanBtn { "Rescan" },
                      useBtn { "Use this kit" }, closeBtn { "Close" };
     std::vector<std::unique_ptr<VoiceRow>> rows;

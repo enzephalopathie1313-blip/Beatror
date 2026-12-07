@@ -6,7 +6,7 @@
 
 namespace
 {
-    constexpr int editorW = 1320, editorH = 808;
+    constexpr int editorW = 1100, editorH = 660;
 
     const juce::StringArray audioExtensions { ".wav", ".mp3", ".aif", ".aiff", ".flac", ".ogg" };
 
@@ -19,10 +19,10 @@ namespace
 
     void styleGroupLabel (juce::Label& l)
     {
-        l.setFont (theme::mono (10.5f, true));
+        l.setFont (theme::font (12.5f));
         l.setColour (juce::Label::textColourId, theme::dim);
         l.setJustificationType (juce::Justification::bottomLeft);
-        l.setBorderSize ({ 0, 1, 3, 0 });
+        l.setBorderSize ({ 0, 2, 4, 0 });
     }
 
     void segmented (std::initializer_list<juce::TextButton*> buttons, int group)
@@ -144,17 +144,16 @@ namespace
 //==============================================================================
 void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
 {
-    auto r = getLocalBounds().toFloat().reduced (0.5f);
-    auto c = primary ? theme::accent : theme::panel2;
+    auto r = getLocalBounds().toFloat();
+    auto c = primary ? theme::text : theme::panel2;
     if (! isEnabled()) c = c.withMultipliedAlpha (0.5f);
-    if (down) c = c.darker (0.2f); else if (over) c = c.brighter (0.1f);
+    if (down) c = c.darker (0.15f); else if (over) c = c.brighter (0.08f);
     g.setColour (c);
-    g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (primary ? c : theme::outline.brighter (0.15f));
-    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+    if (primary) g.fillEllipse (r.withSizeKeepingCentre (juce::jmin (r.getWidth(), r.getHeight()), juce::jmin (r.getWidth(), r.getHeight())));
+    else g.fillRoundedRectangle (r, juce::jmin (8.0f, r.getHeight() * 0.5f));
 
-    const auto cx = r.getCentreX(), cy = r.getCentreY();
-    const float s = 5.5f;
+    const auto cx = r.getCentreX() + (icon == Icon::play ? 1.0f : 0.0f), cy = r.getCentreY();
+    const float s = primary ? 7.0f : 5.5f;
     juce::Path p;
     switch (icon)
     {
@@ -171,7 +170,7 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
             p.cubicTo (cx - h * 2.0f, cy - h * 0.2f, cx - h * 0.9f, cy - h * 1.6f, cx, cy - h * 0.55f);
             p.cubicTo (cx + h * 0.9f, cy - h * 1.6f, cx + h * 2.0f, cy - h * 0.2f, cx, cy + h);
             p.closeSubPath();
-            g.setColour (filled ? theme::accent2 : theme::text);
+            g.setColour (filled ? theme::accent2 : theme::dim.brighter (0.3f));
             if (filled) g.fillPath (p);
             else g.strokePath (p, juce::PathStrokeType (1.6f));
             return;
@@ -181,8 +180,8 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
             const float c = s * 0.85f;
             p.startNewSubPath (cx - c, cy - c); p.lineTo (cx + c, cy + c);
             p.startNewSubPath (cx + c, cy - c); p.lineTo (cx - c, cy + c);
-            g.setColour (theme::text);
-            g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::mitered, juce::PathStrokeType::square));
+            g.setColour (theme::dim.brighter (0.3f));
+            g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
             return;
         }
     }
@@ -204,30 +203,23 @@ void StemButton::paint (juce::Graphics& g)
     const bool enabled = proc.getRender() != nullptr;
     const bool midi = bf::isMidi (stem);
     const bool selected = enabled && ! midi && proc.getPreviewStem() == stem;
-    auto r = getLocalBounds().toFloat().reduced (0.5f);
+    auto r = getLocalBounds().toFloat();
 
-    g.setColour (isMouseOver() && enabled ? theme::panel2.brighter (0.1f) : theme::panel2);
-    g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (selected ? theme::accent : theme::outline.brighter (0.15f));
-    g.drawRoundedRectangle (r, 3.0f, selected ? 1.6f : 1.0f);
+    auto c = selected ? theme::accent.withAlpha (0.16f) : theme::panel2;
+    if (isMouseOver() && enabled) c = c.brighter (0.08f);
+    g.setColour (c);
+    g.fillRoundedRectangle (r, juce::jmin (8.0f, r.getHeight() * 0.5f));
 
-    auto icon = r.removeFromLeft (r.getHeight()).reduced (8.0f);
-    const auto ic = midi ? theme::accent2 : theme::accent;
-    g.setColour (enabled ? ic : theme::outline);
-    g.fillRect (icon);
-    juce::Path arrow;
-    const auto a = icon.reduced (icon.getWidth() * 0.26f);
-    arrow.startNewSubPath (a.getX(), a.getBottom());
-    arrow.lineTo (a.getRight(), a.getY());
-    arrow.startNewSubPath (a.getX() + a.getWidth() * 0.35f, a.getY());
-    arrow.lineTo (a.getRight(), a.getY());
-    arrow.lineTo (a.getRight(), a.getY() + a.getHeight() * 0.65f);
-    g.setColour (enabled ? theme::bg : theme::dim);
-    g.strokePath (arrow, juce::PathStrokeType (1.8f, juce::PathStrokeType::mitered, juce::PathStrokeType::square));
+    // little drag handle: two columns of dots
+    auto h = r.removeFromLeft (22.0f);
+    g.setColour ((enabled ? theme::dim : theme::outline).withAlpha (0.9f));
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 2; ++j)
+            g.fillEllipse (h.getRight() - 9.0f + (float) j * 4.0f, h.getCentreY() - 5.0f + (float) i * 4.0f, 2.0f, 2.0f);
 
-    g.setColour (enabled ? theme::text : theme::dim);
-    g.setFont (theme::mono (12.0f, true));
-    g.drawText (bf::stemLabel (stem).toUpperCase(), r.reduced (2, 0), juce::Justification::centredLeft);
+    g.setColour (! enabled ? theme::dim : (selected ? theme::accent : theme::text));
+    g.setFont (theme::font (13.0f));
+    g.drawText (bf::stemLabel (stem), r.reduced (4, 0), juce::Justification::centredLeft, true);
 }
 
 void StemButton::mouseDown (const juce::MouseEvent&) { dragging = false; }
@@ -259,37 +251,34 @@ void StemsBadge::paint (juce::Graphics& g)
 
     const bool ready = st == S::ready;
     const bool working = st == S::separating || st == S::downloading || st == S::loadingCache;
-    auto base = ready ? theme::accent.withAlpha (0.14f) : theme::panel2;
+    auto base = ready ? theme::accent.withAlpha (0.16f) : theme::panel2;
     if (isMouseOver() && hasSample) base = base.brighter (0.08f);
     g.setColour (base);
-    g.fillRoundedRectangle (r, 3.0f);
+    g.fillRoundedRectangle (r, 8.0f);
 
     if (working && st != S::loadingCache)
     {
-        g.setColour (theme::accent2.withAlpha (0.35f));
-        g.fillRoundedRectangle (r.withWidth (r.getWidth() * juce::jlimit (0.0f, 1.0f, proc.getStemProgress())), 3.0f);
+        g.setColour (theme::accent.withAlpha (0.25f));
+        g.fillRoundedRectangle (r.withWidth (r.getWidth() * juce::jlimit (0.0f, 1.0f, proc.getStemProgress())), 8.0f);
     }
-    g.setColour (ready ? theme::accent : (st == S::failed ? theme::accent2 : theme::outline.brighter (0.15f)));
-    g.drawRoundedRectangle (r, 3.0f, 1.0f);
 
     juce::String text;
     switch (st)
     {
-        case S::ready:        text = "AI STEMS ON"; break;
-        case S::separating:   text = "SPLIT " + juce::String (juce::roundToInt (proc.getStemProgress() * 100)) + "%"; break;
-        case S::downloading:  text = "MODEL " + juce::String (juce::roundToInt (proc.getStemProgress() * 100)) + "%"; break;
-        case S::loadingCache: text = "AI STEMS ..."; break;
-        case S::noModel:      text = "GET AI MODEL"; break;
-        case S::failed:       text = "AI STEMS: RETRY"; break;
+        case S::ready:        text = "AI stems on"; break;
+        case S::separating:   text = "Splitting " + juce::String (juce::roundToInt (proc.getStemProgress() * 100)) + "%"; break;
+        case S::downloading:  text = "Model " + juce::String (juce::roundToInt (proc.getStemProgress() * 100)) + "%"; break;
+        case S::loadingCache: text = "AI stems ..."; break;
+        case S::noModel:      text = "Get AI model"; break;
+        case S::failed:       text = "AI stems: retry"; break;
         case S::off:
-        default:              text = hasSample ? "SPLIT STEMS" : "AI STEMS"; break;
+        default:              text = hasSample ? "Split stems (AI)" : "AI stems"; break;
     }
-    g.setFont (theme::mono (11.5f, true));
-    g.setColour (ready ? theme::accent : (hasSample ? theme::text : theme::dim));
+    g.setFont (theme::font (13.0f));
     auto tr = getLocalBounds().reduced (8, 0);
     // status dot
     auto dot = tr.removeFromLeft (8).toFloat().withSizeKeepingCentre (7.0f, 7.0f);
-    g.setColour (ready ? theme::accent : (working ? theme::accent2 : theme::outline.brighter (0.3f)));
+    g.setColour (ready ? theme::accent : (working ? theme::accent.withAlpha (0.6f) : (st == S::failed ? theme::accent2 : theme::dim.withAlpha (0.5f))));
     g.fillEllipse (dot);
     tr.removeFromLeft (6);
     g.setColour (ready ? theme::accent : (hasSample ? theme::text : theme::dim));
@@ -422,10 +411,10 @@ void Knob::resized()
 void Knob::paint (juce::Graphics& g)
 {
     auto r = getLocalBounds().removeFromBottom (30);
-    g.setFont (theme::mono (10.5f, true));
+    g.setFont (theme::font (12.0f));
     g.setColour (slider.getValue() > 0 ? theme::text : theme::dim);
-    g.drawText (name.toUpperCase(), r.removeFromTop (14), juce::Justification::centred);
-    g.setFont (theme::mono (10.5f));
+    g.drawText (name, r.removeFromTop (14), juce::Justification::centred);
+    g.setFont (theme::font (11.5f));
     g.setColour (slider.getValue() > 0 ? colour : theme::dim);
     g.drawText (juce::String ((int) slider.getValue()) + "%", r, juce::Justification::centred);
 }
@@ -433,71 +422,50 @@ void Knob::paint (juce::Graphics& g)
 //==============================================================================
 void Logo::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds();
-    auto top = r.removeFromTop (r.getHeight() * 2 / 3);
-    auto block = top.removeFromLeft (top.getHeight()).reduced (7);
+    auto r = getLocalBounds().toFloat();
+    auto dot = r.removeFromLeft (14.0f).withSizeKeepingCentre (10.0f, 10.0f);
     g.setColour (theme::accent);
-    g.fillRect (block);
-    g.setColour (theme::bg);
-    g.fillRect (block.getX() + block.getWidth() / 2, block.getY(), block.getWidth() / 2, block.getHeight() / 2);
-    top.removeFromLeft (4);
+    g.fillEllipse (dot);
+    r.removeFromLeft (8.0f);
     g.setColour (theme::text);
-    g.setFont (theme::mono (26.0f, true));
-    g.drawText ("BEATFLIP", top, juce::Justification::centredLeft);
-    g.setColour (theme::dim);
-    g.setFont (theme::mono (10.0f));
-    g.drawText ("SAMPLE > BEAT  //  AI 0.5", r.withTrimmedLeft (7), juce::Justification::topLeft);
+    g.setFont (theme::font (19.0f, true));
+    g.drawText ("beatflip", r, juce::Justification::centredLeft);
 }
 
 void LcdDisplay::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat();
-    g.setColour (theme::lcd);
-    g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (juce::Colours::black.withAlpha (0.25f));
-    for (int y = 1; y < getHeight(); y += 3) g.fillRect (1, y, getWidth() - 2, 1);
-    g.setColour (theme::outline);
-    g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
-
-    juce::String title, l2, l3;
+    // two quiet lines next to the Open button: what is loaded, and the facts of the current beat
+    juce::String title, meta;
+    const juce::String sep = juce::String ("  ") + juce::String::charToString ((juce::juce_wchar) 0x00b7) + "  ";
     if (auto rnd = proc.getRender())
     {
         const auto* e = proc.getCurrentEntry();
-        title = rnd->sampleName.toUpperCase() + (e != nullptr ? "  #" + juce::String (e->number) : juce::String());
-        l2 = "BPM " + juce::String (rnd->bpm, 1) + "   BARS " + juce::String (rnd->numBars) + "   "
-           + (rnd->params.drums == bf::DrumsMode::none ? juce::String ("NO DRUMS")
-              : rnd->noKit ? juce::String ("NO KIT YET: KIT > + ADD MY KIT")
-                           : "KIT " + bf::DrumKit::kitName (rnd->kit).toUpperCase() + "   GROOVE " + rnd->grooveName.toUpperCase());
-        l3 = "FORM " + rnd->structure + "   SRC " + rnd->sourceName.toUpperCase() + "   CHOPS " + juce::String ((int) rnd->chopList.size())
-           + "   FX " + juce::String (rnd->numFxSlots)
-           + "   SEED " + seedText (rnd->params.seed) + "/" + seedText (rnd->params.drumSeed);
+        title = rnd->sampleName + (e != nullptr ? "   #" + juce::String (e->number) : juce::String());
+        meta = juce::String (rnd->bpm, 1) + " bpm" + sep + juce::String (rnd->numBars) + " bars" + sep
+             + (rnd->params.drums == bf::DrumsMode::none ? juce::String ("no drums")
+                : rnd->noKit ? juce::String ("no kit yet: open Kits and drop a folder of one-shots")
+                             : bf::DrumKit::kitName (rnd->kit) + sep + rnd->grooveName.toLowerCase());
+        if (rnd->pitchMode.isNotEmpty())
+            meta << sep << (rnd->params.pitch > 0 ? "+" : "") << juce::String (rnd->params.pitch, 1) << " st " << rnd->pitchMode.toLowerCase();
     }
     else if (auto a = proc.getAnalysis())
     {
-        title = a->file.getFileName().toUpperCase();
-        l2 = "DETECTED " + juce::String (a->bpm, 1) + " BPM   " + juce::String (a->numBars()) + " BARS";
-        l3 = "READY  >  PRESS GENERATE";
+        title = a->file.getFileName();
+        meta = juce::String (a->bpm, 1) + " bpm" + sep + juce::String (a->numBars()) + " bars  \u00b7  press Generate";
     }
     else
     {
-        title = "NO SAMPLE";
-        l2 = "LOAD OR DROP: WAV MP3 AIFF FLAC OGG";
-        l3 = "> _";
+        title = "No sample";
+        meta = "Open or drop a WAV, MP3, AIFF, FLAC or OGG";
     }
 
-    auto inner = getLocalBounds().reduced (12, 6);
-    const int lh = inner.getHeight() / 3;
-    auto row1 = inner.removeFromTop (lh);
-    g.setColour (proc.isPlaying() ? theme::lcdText : theme::lcdText.withAlpha (0.4f));
-    g.setFont (theme::mono (11.0f, true));
-    g.drawText (proc.isPlaying() ? "> PLAY" : "# STOP", row1.removeFromRight (64), juce::Justification::centredRight);
-    g.setColour (theme::lcdText);
-    g.setFont (theme::mono (14.0f, true));
-    g.drawText (title, row1, juce::Justification::centredLeft, true);
-    g.setColour (theme::lcdText.withAlpha (0.8f));
-    g.setFont (theme::mono (11.5f));
-    g.drawText (l2, inner.removeFromTop (lh), juce::Justification::centredLeft, true);
-    g.drawText (l3, inner, juce::Justification::centredLeft, true);
+    auto r = getLocalBounds();
+    g.setColour (proc.getAnalysis() != nullptr ? theme::text : theme::dim);
+    g.setFont (theme::font (15.0f, true));
+    g.drawText (title, r.removeFromTop (r.getHeight() / 2), juce::Justification::bottomLeft, true);
+    g.setColour (theme::dim);
+    g.setFont (theme::font (12.5f));
+    g.drawText (meta, r.withTrimmedTop (2), juce::Justification::topLeft, true);
 }
 
 //==============================================================================
@@ -523,7 +491,11 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     likeBtn.onClick = [this] { likeCurrent(); };
     nopeBtn.onClick = [this] { if (proc.getBusy() == BeatFlipProcessor::Busy::idle) proc.nope(); };
     addAndMakeVisible (settingsBtn);
-    addAndMakeVisible (libraryBtn);
+    addChildComponent (libraryBtn);          // the render folder is in Settings now
+    addAndMakeVisible (historyBtn);
+    historyBtn.setClickingTogglesState (true);
+    historyBtn.setTooltip ("Every beat you made, and the ones you liked");
+    historyBtn.onClick = [this] { showHistory (historyBtn.getToggleState()); };
     addAndMakeVisible (kitsBtn);
     kitsBtn.setClickingTogglesState (true);
     kitsBtn.setTooltip ("Your own one-shots and drum kits  (K)");
@@ -548,7 +520,8 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     };
 
     // transport
-    for (auto* b : { &toStart, &prevBtn, &playBtn, &nextBtn, &toEnd }) addAndMakeVisible (*b);
+    addAndMakeVisible (playBtn);
+    for (auto* b : { &toStart, &prevBtn, &nextBtn, &toEnd }) addChildComponent (*b);   // not in the minimal layout
     playBtn.primary = true;
     toStart.setTooltip ("To start");
     prevBtn.setTooltip ("Previous section");
@@ -576,15 +549,13 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     liveBtn.onClick = [this] { proc.setLive (liveBtn.getToggleState()); };
     addAndMakeVisible (proBtn);
     proBtn.setClickingTogglesState (true);
-    proBtn.setTooltip ("PRO: all settings, LAB effects and the TASTE panel. Off: only what you need to make a beat.");
+    proBtn.setTooltip ("More: form, groove, fills, source, AI stems and the LAB effects");
     proBtn.onClick = [this] { setProMode (proBtn.getToggleState()); };
 
     auto setupLevel = [this] (juce::Label& label, juce::Slider& s, juce::Label& value, double min, double max, double initial)
     {
         addAndMakeVisible (label);
-        label.setFont (theme::mono (11.0f, true));
-        label.setColour (juce::Label::textColourId, theme::dim);
-        label.setJustificationType (juce::Justification::centredRight);
+        styleGroupLabel (label);
         addAndMakeVisible (s);
         s.setSliderStyle (juce::Slider::LinearHorizontal);
         s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -592,8 +563,9 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
         s.setDoubleClickReturnValue (true, 0.0);
         s.setValue (initial, juce::dontSendNotification);
         addAndMakeVisible (value);
-        value.setFont (theme::mono (11.5f));
-        value.setJustificationType (juce::Justification::centredLeft);
+        value.setFont (theme::font (12.5f));
+        value.setColour (juce::Label::textColourId, theme::dim);
+        value.setJustificationType (juce::Justification::centredRight);
         value.setText (juce::String (initial, 1) + " dB", juce::dontSendNotification);
     };
     setupLevel (drumLabel, drumSlider, drumValue, -30.0, 6.0, proc.getDrumLevelDb());
@@ -614,8 +586,8 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     addAndMakeVisible (loadBtn);
     loadBtn.setTooltip ("Load a sample (or drop a file anywhere on the plugin)");
     loadBtn.onClick = [this] { chooseSample(); };
-    addAndMakeVisible (fileLabel);
-    fileLabel.setFont (theme::mono (12.5f));
+    addChildComponent (fileLabel);           // the read-out next to Open shows the file
+    fileLabel.setFont (theme::font (13.0f));
     fileLabel.setMinimumHorizontalScale (0.7f);
     addAndMakeVisible (stemsBadge);
     stemsBadge.setTooltip ("AI stem separation (Demucs v4): use the sample without its drums, only the melody or the vocals, "
@@ -627,20 +599,22 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     generateBtn.setTooltip ("New arrangement and new drums  (Enter)");
     generateBtn.onClick = [this] { proc.generateNew(); };
 
-    addAndMakeVisible (mutateBtn);
+    addChildComponent (mutateBtn);           // still on the M key
     mutateBtn.setColour (juce::TextButton::buttonColourId, theme::accent2);
     mutateBtn.setColour (juce::TextButton::textColourOffId, theme::bg);
     mutateBtn.setTooltip ("Step away from the current beat: new material, nudged settings and LAB  (M)");
     mutateBtn.onClick = [this] { proc.mutate(); };
 
     addAndMakeVisible (rerollDrumsBtn);
+    rerollDrumsBtn.setColour (juce::TextButton::buttonColourId, theme::bg);
+    rerollChopsBtn.setColour (juce::TextButton::buttonColourId, theme::bg);
     rerollDrumsBtn.setTooltip ("Keep the sample arrangement, roll new drums  (D)");
     rerollDrumsBtn.onClick = [this] { proc.rerollDrums(); };
     addAndMakeVisible (rerollChopsBtn);
     rerollChopsBtn.setTooltip ("Keep the drums, roll a new sample arrangement  (C)");
     rerollChopsBtn.onClick = [this] { proc.rerollChops(); };
 
-    for (auto* l : { &drumsLabel, &bpmLabel, &loopLabel, &varLabel, &secLabel, &grooveLabel, &lengthLabel, &outputLabel, &sourceLabel })
+    for (auto* l : { &drumsLabel, &bpmLabel, &loopLabel, &varLabel, &secLabel, &grooveLabel, &lengthLabel, &outputLabel, &sourceLabel, &styleLabel })
     {
         styleGroupLabel (*l);
         addAndMakeVisible (*l);
@@ -651,9 +625,9 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     drumsKit.setTooltip ("Programmed drums with the selected kit");
     drumsBreak.setTooltip ("Busier breakbeat-style drums");
     drumsOff.setTooltip ("No drums, sample only");
-    drumsKit.onClick = [this] { proc.params.drums = bf::DrumsMode::kit; kitBox.setEnabled (true); paramsEdited(); };
-    drumsBreak.onClick = [this] { proc.params.drums = bf::DrumsMode::breakbeat; kitBox.setEnabled (true); paramsEdited(); };
-    drumsOff.onClick = [this] { proc.params.drums = bf::DrumsMode::none; kitBox.setEnabled (false); paramsEdited(); };
+    drumsKit.onClick = [this] { proc.params.drums = bf::DrumsMode::kit; syncControlsFromParams(); paramsEdited(); };
+    drumsBreak.onClick = [this] { proc.params.drums = bf::DrumsMode::breakbeat; syncControlsFromParams(); paramsEdited(); };
+    drumsOff.onClick = [this] { proc.params.drums = bf::DrumsMode::none; syncControlsFromParams(); paramsEdited(); };
 
     auto addBox = [this] (juce::ComboBox& b, const juce::String& tip)
     {
@@ -667,14 +641,23 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     {
         if (kitBox.getSelectedId() == manageKitsItem) { showKits (true); syncControlsFromParams(); return; }
         if (kitBox.getSelectedId() == addKitItem) { syncControlsFromParams(); addMyKit(); return; }
+        if (kitBox.getSelectedId() == noDrumsItem)
+        {
+            proc.params.drums = bf::DrumsMode::none;
+            syncControlsFromParams();
+            paramsEdited();
+            return;
+        }
+        if (proc.params.drums == bf::DrumsMode::none) proc.params.drums = bf::DrumsMode::kit;
         proc.params.kit = kitBox.getSelectedId() - 1;
+        syncControlsFromParams();
         kitEditor.refresh();
         paramsEdited();
     };
 
-    addBox (bpmBox, "AUTO = the sample's tempo, HOST = FL Studio's tempo, a number = varispeed (pitch follows)");
-    bpmBox.addItem ("AUTO", 1);
-    bpmBox.addItem ("HOST", 2);
+    addBox (bpmBox, "Auto = the sample's tempo, Host = FL Studio's tempo, a number = varispeed (pitch follows)");
+    bpmBox.addItem ("Auto", 1);
+    bpmBox.addItem ("Host", 2);
     for (int b = 60; b <= 140; ++b) bpmBox.addItem (juce::String (b), b);
     bpmBox.onChange = [this]
     {
@@ -684,36 +667,36 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     };
 
     addBox (loopBox, "Length of the sample loop in each section");
-    loopBox.addItem ("AUTO", 1);
-    loopBox.addItem ("1 BAR", 2);
-    loopBox.addItem ("2 BARS", 3);
-    loopBox.addItem ("4 BARS", 5);
+    loopBox.addItem ("Auto", 1);
+    loopBox.addItem ("1 bar", 2);
+    loopBox.addItem ("2 bars", 3);
+    loopBox.addItem ("4 bars", 5);
     loopBox.onChange = [this] { const int id = loopBox.getSelectedId(); proc.params.loopBars = id == 1 ? 0 : id - 1; paramsEdited(); };
 
     addBox (varBox, "Stutters, drops and drum fills every Nth bar");
-    varBox.addItem ("NONE", 1);
-    varBox.addItem ("4TH", 4);
-    varBox.addItem ("8TH", 8);
+    varBox.addItem ("None", 1);
+    varBox.addItem ("Every 4th", 4);
+    varBox.addItem ("Every 8th", 8);
     varBox.onChange = [this] { const int id = varBox.getSelectedId(); proc.params.variation = id == 1 ? 0 : id; paramsEdited(); };
 
     addBox (secBox, "Arrangement of the sections");
     {
         auto names = bf::structureNames();
-        for (int i = 0; i < names.size(); ++i) secBox.addItem (names[i].toUpperCase(), i + 1);
+        for (int i = 0; i < names.size(); ++i) secBox.addItem (names[i], i + 1);
     }
     secBox.onChange = [this] { proc.params.structure = secBox.getSelectedId() - 1; paramsEdited(); };
 
     addBox (grooveBox, "Micro-timing: STRAIGHT, SWING (MPC), LAZY (late snare), DRUNK (per-step offsets)");
     {
         auto names = bf::grooveNames();
-        for (int i = 0; i < names.size(); ++i) grooveBox.addItem (names[i].toUpperCase(), i + 1);
+        for (int i = 0; i < names.size(); ++i) grooveBox.addItem (names[i].substring (0, 1).toUpperCase() + names[i].substring (1).toLowerCase(), i + 1);
     }
     grooveBox.onChange = [this] { proc.params.groove = (bf::Groove) (grooveBox.getSelectedId() - 1); paramsEdited(); };
 
     addBox (sourceBox, "Which part of the sample is used (needs AI stems): FULL, NO DRUMS (bass + melody + vocals), MELODY (no drums, no bass), VOCALS");
     {
         auto names = bf::sourceNames();
-        for (int i = 0; i < names.size(); ++i) sourceBox.addItem (names[i].toUpperCase(), i + 1);
+        for (int i = 0; i < names.size(); ++i) sourceBox.addItem (names[i].substring (0, 1).toUpperCase() + names[i].substring (1).toLowerCase(), i + 1);
     }
     sourceBox.onChange = [this] { proc.params.source = (bf::Source) (sourceBox.getSelectedId() - 1); paramsEdited(); };
 
@@ -730,11 +713,12 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
 
     // pitch of the sample, turned by hand
     addAndMakeVisible (pitchLabel);
-    pitchLabel.setFont (theme::mono (11.0f, true));
-    pitchLabel.setColour (juce::Label::textColourId, theme::dim);
+    styleGroupLabel (pitchLabel);
     addAndMakeVisible (pitchValue);
-    pitchValue.setFont (theme::mono (12.0f, true));
-    pitchValue.setColour (juce::Label::textColourId, theme::accent);
+    pitchValue.setFont (theme::font (12.5f));
+    pitchValue.setColour (juce::Label::textColourId, theme::text);
+    pitchValue.setBorderSize ({ 0, 2, 4, 0 });
+    pitchValue.setJustificationType (juce::Justification::bottomRight);
     pitchValue.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (pitchSlider);
     pitchSlider.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -778,7 +762,7 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
         };
         for (int i = 0; i < bf::Lab::numParams; ++i)
         {
-            auto k = std::make_unique<Knob> (names[i], i == bf::Lab::numParams - 1 ? theme::accent : theme::accent2);
+            auto k = std::make_unique<Knob> (names[i], theme::accent);
             k->slider.setTooltip (tips[i]);
             auto* kn = k.get();
             k->slider.onValueChange = [this, i, kn]
@@ -793,14 +777,14 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     }
     addAndMakeVisible (diceBtn);
     addAndMakeVisible (zeroBtn);
-    diceBtn.setColour (juce::TextButton::textColourOffId, theme::accent2);
+    diceBtn.setColour (juce::TextButton::textColourOffId, theme::accent);
     diceBtn.setTooltip ("Random LAB settings");
     zeroBtn.setTooltip ("All LAB knobs to zero");
     diceBtn.onClick = [this] { diceLab(); };
     zeroBtn.onClick = [this] { zeroLab(); };
 
     addAndMakeVisible (waveform);
-    addAndMakeVisible (overview);
+    addChildComponent (overview);            // not in the minimal layout
     waveform.onSeek = [this] (double pos) { proc.seekToSample (pos); };
     overview.setTooltip ("The whole sample: highlighted parts are the chops in use");
 
@@ -814,10 +798,11 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     exportBtn.onClick = [this] { exportAll(); };
 
     addAndMakeVisible (statusLabel);
-    statusLabel.setFont (theme::mono (11.5f));
+    statusLabel.setFont (theme::font (12.5f));
+    statusLabel.setJustificationType (juce::Justification::centredRight);
 
-    addAndMakeVisible (historyPanel);
-    addAndMakeVisible (tastePanel);
+    addChildComponent (historyPanel);        // a drawer, opened with the History button
+    addChildComponent (tastePanel);
     tastePanel.onAmountChanged = [this] { proc.params.taste = (float) tastePanel.amount.getValue() / 100.0f; };
 
     syncControlsFromParams();
@@ -835,6 +820,9 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     setSize (juce::roundToInt (editorW * scale), juce::roundToInt (editorH * scale));
     startTimerHz (30);
     setProMode (proc.getProMode());
+   #if BEATFLIP_DEV_HOOKS
+    if (juce::SystemStats::getEnvironmentVariable ("BEATFLIP_DEV_MORE", {}).isNotEmpty()) setProMode (true);
+   #endif
 
    #if BEATFLIP_DEV_HOOKS
     // Development only: BEATFLIP_DEV_SAMPLE=<file> BEATFLIP_DEV_SNAPSHOT=<png> loads, generates and saves a screenshot.
@@ -859,8 +847,8 @@ void BeatFlipEditor::syncControlsFromParams()
     (p.mode == bf::Mode::chops ? modeChops : modeBeat).setToggleState (true, juce::dontSendNotification);
     (p.drums == bf::DrumsMode::none ? drumsOff : (p.drums == bf::DrumsMode::breakbeat ? drumsBreak : drumsKit))
         .setToggleState (true, juce::dontSendNotification);
-    kitBox.setEnabled (p.drums != bf::DrumsMode::none);
-    kitBox.setSelectedId ((p.kit >= bf::userkits::firstUserKitId && proc.getUserKitInfo (p.kit) != nullptr ? p.kit : 0) + 1,
+    kitBox.setSelectedId (p.drums == bf::DrumsMode::none ? noDrumsItem
+                          : (p.kit >= bf::userkits::firstUserKitId && proc.getUserKitInfo (p.kit) != nullptr ? p.kit : 0) + 1,
                           juce::dontSendNotification);
     sourceBox.setSelectedId ((int) p.source + 1, juce::dontSendNotification);
     tastePanel.amount.setValue (std::round (p.taste * 100.0f), juce::sendNotificationSync);
@@ -975,18 +963,18 @@ void BeatFlipEditor::refreshFromProcessor()
     if (proc.getError().isNotEmpty())
     {
         statusLabel.setColour (juce::Label::textColourId, theme::accent2);
-        statusLabel.setText ("! " + proc.getError(), juce::dontSendNotification);
+        statusLabel.setText (proc.getError(), juce::dontSendNotification);
     }
     else if (! idle)
     {
         statusLabel.setColour (juce::Label::textColourId, theme::accent);
-        statusLabel.setText ("> " + proc.getStatus(), juce::dontSendNotification);
+        statusLabel.setText (proc.getStatus(), juce::dontSendNotification);
     }
     else
     {
         statusLabel.setColour (juce::Label::textColourId, theme::dim);
-        statusLabel.setText (r != nullptr ? "> DRAG ANY STEM INTO FL STUDIO   //   SPACE PLAY   ENTER GENERATE   M MUTATE   D DRUMS   C CHOPS   L LIKE   N NOPE"
-                                          : (a != nullptr ? "> SAMPLE READY. PRESS GENERATE." : "> LOAD A SAMPLE TO START."),
+        statusLabel.setText (r != nullptr ? "Drag a part into FL Studio"
+                                          : (a != nullptr ? "Ready: press Generate" : juce::String()),
                              juce::dontSendNotification);
     }
 
@@ -1003,7 +991,7 @@ void BeatFlipEditor::refreshFromProcessor()
     if (proc.getStemState() == BeatFlipProcessor::StemState::failed && proc.getStemMessage().isNotEmpty() && idle && proc.getError().isEmpty())
     {
         statusLabel.setColour (juce::Label::textColourId, theme::accent2);
-        statusLabel.setText ("! " + proc.getStemMessage(), juce::dontSendNotification);
+        statusLabel.setText (proc.getStemMessage(), juce::dontSendNotification);
     }
 }
 
@@ -1103,7 +1091,7 @@ void BeatFlipEditor::exportAll()
                               const auto dir = fc.getResult();
                               if (dir == juce::File()) return;
                               const bool ok = proc.exportAll (dir);
-                              statusLabel.setText (ok ? "> EXPORTED TO " + dir.getFullPathName() : "! EXPORT FAILED: " + dir.getFullPathName(),
+                              statusLabel.setText (ok ? "Exported to " + dir.getFullPathName() : "Export failed: " + dir.getFullPathName(),
                                                    juce::dontSendNotification);
                           });
 }
@@ -1122,6 +1110,13 @@ bool BeatFlipEditor::keyPressed (const juce::KeyPress& key)
     const auto c = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
     if (c == 'l' && proc.getRender() != nullptr) { likeCurrent(); return true; }
     if (c == 'k') { showKits (! kitEditor.isVisible()); return true; }
+    if (c == 'h') { showHistory (! historyPanel.isVisible()); return true; }
+    if (key == juce::KeyPress::escapeKey && (historyPanel.isVisible() || kitEditor.isVisible()))
+    {
+        showHistory (false);
+        showKits (false);
+        return true;
+    }
     if (idle && proc.getRender() != nullptr)
     {
         if (c == 'm') { proc.mutate(); return true; }
@@ -1157,11 +1152,12 @@ void BeatFlipEditor::rebuildKitBox()
 {
     kitBox.clear (juce::dontSendNotification);
     const auto& kits = proc.getUserKitInfos();
-    kitBox.addItem (kits.empty() ? "NO KIT - ADD ONE" : "RND (my kits)", 1);
+    kitBox.addItem (kits.empty() ? "No kit yet" : "Any of my kits", 1);
     for (auto& k : kits)
-        kitBox.addItem (k.name.toUpperCase(), k.id + 1);
+        kitBox.addItem (k.name, k.id + 1);
+    kitBox.addItem ("No drums", noDrumsItem);
     kitBox.addSeparator();
-    kitBox.addItem ("+ ADD MY KIT (folder) ...", addKitItem);
+    kitBox.addItem ("Add a kit (folder) ...", addKitItem);
     kitBox.addItem ("Manage kits ...", manageKitsItem);
     seenKitsVersion = proc.getKitsVersion();
 }
@@ -1188,10 +1184,19 @@ void BeatFlipEditor::setProMode (bool pro)
     proc.setProMode (pro);
     for (juce::Component* c : std::initializer_list<juce::Component*> { &loopLabel, &loopBox, &varLabel, &varBox, &secLabel, &secBox,
                                     &grooveLabel, &grooveBox, &outputLabel, &stereoBtn, &monoBtn, &sourceLabel, &sourceBox,
-                                    &diceBtn, &zeroBtn, &tastePanel, &syncBtn, &liveBtn })
+                                    &styleLabel, &drumsKit, &drumsBreak, &drumsOff, &stemsBadge,
+                                    &diceBtn, &zeroBtn, &syncBtn, &liveBtn, &loopBtn, &outLabel, &outSlider, &outValue })
         c->setVisible (pro);
     for (auto& k : labKnobs) k->setVisible (pro);
     resized();
+    repaint();
+}
+
+void BeatFlipEditor::showHistory (bool show)
+{
+    historyPanel.setVisible (show);
+    historyBtn.setToggleState (show, juce::dontSendNotification);
+    if (show) historyPanel.toFront (false);
     repaint();
 }
 
@@ -1209,17 +1214,15 @@ void BeatFlipEditor::paint (juce::Graphics& g)
 {
     g.fillAll (theme::bg);
     g.addTransform (juce::AffineTransform::scale (uiScale));
-    theme::drawModule (g, engineModule, "01 // ENGINE", theme::accent);
-    if (! kitEditor.isVisible() && proMode)
-        theme::drawModule (g, labModule, "02 // LAB - EXPERIMENTAL", theme::accent2);
-    theme::drawModule (g, outputModule, "03 // OUTPUT", theme::dim);
+    if (proMode && ! labModule.isEmpty())
+        theme::drawModule (g, labModule, {}, theme::dim);
 
     if (dropHover)
     {
-        g.setColour (theme::accent.withAlpha (0.10f));
+        g.setColour (theme::accent.withAlpha (0.08f));
         g.fillRect (juce::Rectangle<int> (editorW, editorH));
         g.setColour (theme::accent);
-        g.drawRect (juce::Rectangle<int> (editorW, editorH), 3);
+        g.drawRoundedRectangle (juce::Rectangle<int> (editorW, editorH).toFloat().reduced (3.0f), 10.0f, 2.0f);
     }
 }
 
@@ -1236,190 +1239,148 @@ void BeatFlipEditor::resized()
 
 void BeatFlipEditor::layout()
 {
-    const int pad = 14;
-    const int rightW = 290;
+    const int pad = 24, gap = 14;
     auto all = juce::Rectangle<int> (editorW, editorH).reduced (pad);
-    auto right = all.removeFromRight (rightW);
-    all.removeFromRight (pad);
-    auto left = all;
 
-    // header
-    auto header = left.removeFromTop (60);
-    logo.setBounds (header.removeFromLeft (210));
-    header.removeFromLeft (10);
-    auto modes = header.removeFromLeft (150).withSizeKeepingCentre (150, 34);
+    // header: wordmark, Open + what is loaded, then mode and the three drawers
+    auto header = all.removeFromTop (40);
+    logo.setBounds (header.removeFromLeft (112));
+    header.removeFromLeft (12);
+    loadBtn.setBounds (header.removeFromLeft (76).withSizeKeepingCentre (76, 36));
+    header.removeFromLeft (16);
+    settingsBtn.setBounds (header.removeFromRight (84).withSizeKeepingCentre (84, 36));
+    header.removeFromRight (6);
+    historyBtn.setBounds (header.removeFromRight (80).withSizeKeepingCentre (80, 36));
+    header.removeFromRight (6);
+    kitsBtn.setBounds (header.removeFromRight (64).withSizeKeepingCentre (64, 36));
+    header.removeFromRight (20);
+    auto modes = header.removeFromRight (150).withSizeKeepingCentre (150, 36);
     modeBeat.setBounds (modes.removeFromLeft (75));
     modeChops.setBounds (modes);
-    header.removeFromLeft (12);
-    auto rate = header.removeFromRight (40);
-    likeBtn.setBounds (rate.removeFromTop (28));
-    nopeBtn.setBounds (rate.removeFromBottom (28));
-    header.removeFromRight (8);
+    header.removeFromRight (16);
     lcd.setBounds (header);
+    all.removeFromTop (20);
 
-    auto rheader = right.removeFromTop (60).withSizeKeepingCentre (rightW, 34);
-    const int hb = (rightW - 2 * 6) / 3;
-    settingsBtn.setBounds (rheader.removeFromLeft (hb));
-    rheader.removeFromLeft (6);
-    kitsBtn.setBounds (rheader.removeFromLeft (hb));
-    rheader.removeFromLeft (6);
-    libraryBtn.setBounds (rheader);
-    right.removeFromTop (12);
-    if (proMode)
+    // bottom: the parts to drag into the DAW
+    auto parts = all.removeFromBottom (34);
+    exportBtn.setBounds (parts.removeFromRight (96));
+    parts.removeFromRight (16);
+    for (auto& st : stemButtons)
     {
-        tastePanel.setBounds (right.removeFromBottom (160));
-        right.removeFromBottom (6);
+        st->setBounds (parts.removeFromLeft (112));
+        parts.removeFromLeft (6);
     }
-    historyPanel.setBounds (right);
+    parts.removeFromLeft (10);
+    statusLabel.setBounds (parts);
+    all.removeFromBottom (18);
 
-    left.removeFromTop (12);
+    // actions
+    auto actions = all.removeFromBottom (48);
+    playBtn.setBounds (actions.removeFromLeft (48));
+    actions.removeFromLeft (16);
+    generateBtn.setBounds (actions.removeFromLeft (180));
+    actions.removeFromLeft (8);
+    rerollDrumsBtn.setBounds (actions.removeFromLeft (112));
+    actions.removeFromLeft (4);
+    rerollChopsBtn.setBounds (actions.removeFromLeft (112));
+    actions.removeFromLeft (16);
+    likeBtn.setBounds (actions.removeFromLeft (44).withSizeKeepingCentre (40, 40));
+    actions.removeFromLeft (4);
+    nopeBtn.setBounds (actions.removeFromLeft (44).withSizeKeepingCentre (40, 40));
+    proBtn.setBounds (actions.removeFromRight (84).withSizeKeepingCentre (84, 36));
+    all.removeFromBottom (16);
 
-    // transport
-    auto tr = left.removeFromTop (34);
-    for (auto* b : { &toStart, &prevBtn })
+    // a labelled control: caption above, control below
+    auto column = [] (juce::Rectangle<int>& row, int w, juce::Label* caption)
     {
-        b->setBounds (tr.removeFromLeft (38));
-        tr.removeFromLeft (5);
-    }
-    playBtn.setBounds (tr.removeFromLeft (58));
-    tr.removeFromLeft (5);
-    for (auto* b : { &nextBtn, &toEnd })
-    {
-        b->setBounds (tr.removeFromLeft (38));
-        tr.removeFromLeft (5);
-    }
-    tr.removeFromLeft (8);
-    for (auto* b : { &loopBtn, &syncBtn, &liveBtn, &proBtn })
-    {
-        if (! b->isVisible()) continue;
-        b->setBounds (tr.removeFromLeft (60));
-        tr.removeFromLeft (5);
-    }
-    outValue.setBounds (tr.removeFromRight (62));
-    outSlider.setBounds (tr.removeFromRight (110));
-    outLabel.setBounds (tr.removeFromRight (40));
-    tr.removeFromRight (10);
-    drumValue.setBounds (tr.removeFromRight (62));
-    drumSlider.setBounds (tr.removeFromRight (110));
-    drumLabel.setBounds (tr.removeFromRight (56));
-
-    left.removeFromTop (16);
-
-    // engine module
-    engineModule = left.removeFromTop (122);
-    auto em = engineModule.reduced (12, 12);
-    auto row1 = em.removeFromTop (36);
-    loadBtn.setBounds (row1.removeFromLeft (70));
-    row1.removeFromLeft (10);
-    rerollChopsBtn.setBounds (row1.removeFromRight (104));
-    row1.removeFromRight (6);
-    rerollDrumsBtn.setBounds (row1.removeFromRight (104));
-    row1.removeFromRight (6);
-    mutateBtn.setBounds (row1.removeFromRight (96));
-    row1.removeFromRight (6);
-    generateBtn.setBounds (row1.removeFromRight (150));
-    row1.removeFromRight (10);
-    stemsBadge.setBounds (row1.removeFromRight (150));
-    row1.removeFromRight (10);
-    fileLabel.setBounds (row1);
-    em.removeFromTop (6);
-
-    auto labels = em.removeFromTop (18);
-    auto ctrls = em.removeFromTop (32);
-    auto group = [&] (juce::Label& l, int w)
-    {
-        l.setBounds (labels.removeFromLeft (w));
-        labels.removeFromLeft (9);
-        auto c = ctrls.removeFromLeft (w);
-        ctrls.removeFromLeft (9);
-        return c;
+        auto c = row.removeFromLeft (w);
+        row.removeFromLeft (14);
+        if (caption != nullptr) caption->setBounds (c.removeFromTop (18));
+        else c.removeFromTop (18);
+        return c.withTrimmedTop (2);
     };
 
-    auto drums = group (drumsLabel, proMode ? 228 : 380);
-    drumsKit.setBounds (drums.removeFromLeft (42));
-    drumsBreak.setBounds (drums.removeFromLeft (46));
-    drumsOff.setBounds (drums.removeFromLeft (42));
-    drums.removeFromLeft (5);
-    kitBox.setBounds (drums);
-    bpmBox.setBounds (group (bpmLabel, proMode ? 74 : 110));
+    // more: everything else, in one quiet panel
+    labModule = {};
     if (proMode)
     {
-        loopBox.setBounds (group (loopLabel, 84));
-        varBox.setBounds (group (varLabel, 74));
-        secBox.setBounds (group (secLabel, 74));
-        grooveBox.setBounds (group (grooveLabel, 100));
-        sourceBox.setBounds (group (sourceLabel, 104));
+        labModule = all.removeFromBottom (176);
+        all.removeFromBottom (gap);
+        auto m = labModule.reduced (14, 12);
+        auto r1 = m.removeFromTop (54);
+        auto style = column (r1, 186, &styleLabel);
+        drumsKit.setBounds (style.removeFromLeft (56));
+        drumsBreak.setBounds (style.removeFromLeft (70));
+        drumsOff.setBounds (style);
+        loopBox.setBounds (column (r1, 96, &loopLabel));
+        varBox.setBounds (column (r1, 116, &varLabel));
+        secBox.setBounds (column (r1, 86, &secLabel));
+        grooveBox.setBounds (column (r1, 104, &grooveLabel));
+        sourceBox.setBounds (column (r1, 108, &sourceLabel));
+        auto width = column (r1, 140, &outputLabel);
+        stereoBtn.setBounds (width.removeFromLeft (width.getWidth() / 2));
+        monoBtn.setBounds (width);
+        auto outCol = r1;
+        auto outCap = outCol.removeFromTop (18);
+        outLabel.setBounds (outCap.removeFromLeft (outCap.getWidth() / 2));
+        outValue.setBounds (outCap);
+        outSlider.setBounds (outCol.withTrimmedTop (2));
+        m.removeFromTop (10);
+
+        auto r2 = m;
+        auto toggles = r2.removeFromRight (236);
+        stemsBadge.setBounds (toggles.removeFromTop (34));
+        toggles.removeFromTop (8);
+        const int tw = (toggles.getWidth() - 12) / 3;
+        loopBtn.setBounds (toggles.removeFromLeft (tw).withHeight (34));
+        toggles.removeFromLeft (6);
+        syncBtn.setBounds (toggles.removeFromLeft (tw).withHeight (34));
+        toggles.removeFromLeft (6);
+        liveBtn.setBounds (toggles.withHeight (34));
+        r2.removeFromRight (20);
+        auto lb = r2.removeFromRight (64);
+        diceBtn.setBounds (lb.removeFromTop (34));
+        lb.removeFromTop (8);
+        zeroBtn.setBounds (lb.withHeight (34));
+        r2.removeFromRight (12);
+        const int kw = r2.getWidth() / (int) labKnobs.size();
+        for (auto& k : labKnobs)
+            k->setBounds (r2.removeFromLeft (kw));
     }
-    lengthBox.setBounds (group (lengthLabel, proMode ? 58 : 90));
-    auto placePitch = [this] (juce::Rectangle<int> labelRow, juce::Rectangle<int> sliderRow, juce::Rectangle<int> buttonRow)
+
+    // the controls that make the beat
+    auto row = all.removeFromBottom (56);
+    kitBox.setBounds (column (row, 240, &drumsLabel));
+    bpmBox.setBounds (column (row, 104, &bpmLabel));
+    lengthBox.setBounds (column (row, 80, &lengthLabel));
     {
-        pitchLabel.setBounds (labelRow.removeFromLeft (60));
-        pitchValue.setBounds (labelRow);
-        pitchSlider.setBounds (sliderRow);
-        pitchTape.setBounds (buttonRow.removeFromLeft (buttonRow.getWidth() / 2));
-        pitchKey.setBounds (buttonRow);
-    };
-    if (! proMode)
-    {
-        // simple mode: PITCH sits in the engine row
-        auto lr = labels.withWidth (ctrls.getWidth());
-        auto cr = ctrls;
-        auto buttons = cr.removeFromRight (104);
-        cr.removeFromRight (8);
-        placePitch (lr.withWidth (cr.getWidth()), cr, buttons);
+        auto c = row.removeFromLeft (330);
+        row.removeFromLeft (14);
+        auto cap = c.removeFromTop (18);
+        pitchLabel.setBounds (cap.removeFromLeft (60));
+        c.removeFromTop (2);
+        auto buttons = c.removeFromRight (112);
+        pitchTape.setBounds (buttons.removeFromLeft (56));
+        pitchKey.setBounds (buttons);
+        c.removeFromRight (14);
+        pitchValue.setBounds (c.getX(), cap.getY(), c.getWidth(), cap.getHeight());
+        pitchSlider.setBounds (c);
     }
-    if (proMode)
     {
-        auto out = group (outputLabel, ctrls.getWidth());
-        stereoBtn.setBounds (out.removeFromLeft (out.getWidth() / 2));
-        monoBtn.setBounds (out);
+        auto c = row;
+        auto cap = c.removeFromTop (18);
+        drumLabel.setBounds (cap.removeFromLeft (cap.getWidth() / 2 + 20));
+        drumValue.setBounds (cap);
+        drumSlider.setBounds (c.withTrimmedTop (2));
     }
+    all.removeFromBottom (gap + 4);
 
-    left.removeFromTop (16);
+    // the stage
+    stageArea = all;
+    waveform.setBounds (all);
+    overview.setBounds (all.removeFromBottom (0));
 
-    // lab module (PRO only)
-    labModule = proMode ? left.removeFromTop (112) : left.withHeight (0);
-    auto lm = labModule.reduced (10, 8);
-    if (proMode)
-    {
-        // PRO: PITCH at the left of the LAB module
-        auto pa = lm.removeFromLeft (230).withTrimmedTop (6);
-        auto lr = pa.removeFromTop (18);
-        pa.removeFromTop (4);
-        auto sr = pa.removeFromTop (30);
-        pa.removeFromTop (6);
-        placePitch (lr, sr, pa.removeFromTop (30));
-        lm.removeFromLeft (14);
-    }
-    auto labButtons = lm.removeFromRight (80);
-    diceBtn.setBounds (labButtons.removeFromTop (lm.getHeight() / 2).reduced (0, 6));
-    zeroBtn.setBounds (labButtons.reduced (0, 6));
-    lm.removeFromRight (8);
-    const int kw = lm.getWidth() / (int) labKnobs.size();
-    for (auto& k : labKnobs)
-        k->setBounds (lm.removeFromLeft (kw));
-
-    if (proMode) left.removeFromTop (16);
-
-    // output module (bottom)
-    statusLabel.setBounds (left.removeFromBottom (20));
-    left.removeFromBottom (6);
-    outputModule = left.removeFromBottom (62);
-    auto om = outputModule.reduced (10, 10);
-    exportBtn.setBounds (om.removeFromRight (84));
-    om.removeFromRight (8);
-    const int sw = (om.getWidth() - 5 * 6) / 6;
-    for (auto& s : stemButtons)
-    {
-        s->setBounds (om.removeFromLeft (sw));
-        om.removeFromLeft (6);
-    }
-    left.removeFromBottom (12);
-
-    overview.setBounds (left.removeFromBottom (26));
-    left.removeFromBottom (6);
-    waveform.setBounds (left);
-
-    // the kit editor covers LAB + waveform while it is open
-    kitEditor.setBounds (labModule.getUnion (overview.getBounds()).withTop ((proMode ? labModule.getY() : waveform.getY()) - 8));
+    // drawers
+    kitEditor.setBounds (stageArea.getUnion (kitBox.getBounds().withX (stageArea.getX())).withRight (stageArea.getRight()));
+    historyPanel.setBounds (juce::Rectangle<int> (editorW - pad - 340, stageArea.getY(), 340, editorH - pad - stageArea.getY()));
 }

@@ -38,7 +38,7 @@ HistoryPanel::~HistoryPanel()
 
 void HistoryPanel::resized()
 {
-    auto r = getLocalBounds();
+    auto r = getLocalBounds().reduced (12);
     auto tabs = r.removeFromTop (34);
     historyTab.setBounds (tabs.removeFromLeft (tabs.getWidth() / 2));
     favTab.setBounds (tabs);
@@ -50,16 +50,18 @@ void HistoryPanel::resized()
 
 void HistoryPanel::paint (juce::Graphics& g)
 {
-    auto ri = getLocalBounds().withTrimmedTop (82);
-    theme::drawModule (g, ri, "05 // MEMORY", theme::dim);
+    // a drawer over the stage: a soft shadow, then the panel
+    juce::DropShadow (juce::Colours::black.withAlpha (0.5f), 24, {}).drawForRectangle (g, getLocalBounds().reduced (8));
+    theme::drawModule (g, getLocalBounds(), {}, theme::dim);
+    auto ri = getLocalBounds().reduced (12).withTrimmedTop (82);
     auto r = ri.toFloat();
 
     if (rows.empty())
     {
         g.setColour (theme::dim);
         g.setFont (theme::mono (14.0f));
-        g.drawFittedText (favTab.getToggleState() ? "NO FAVOURITES YET.\nSTAR A GENERATION TO KEEP IT."
-                                                  : "GENERATED BEATS APPEAR HERE.",
+        g.drawFittedText (favTab.getToggleState() ? "Nothing liked yet.\nPress the heart to keep a beat."
+                                                  : "Your beats appear here.",
                           r.reduced (16).toNearestInt(), juce::Justification::centredTop, 3);
     }
 }

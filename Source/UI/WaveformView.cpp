@@ -30,15 +30,6 @@ void Peaks::compute (const juce::AudioBuffer<float>& b, int numColumns, const vo
     }
 }
 
-static void drawPill (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, juce::Colour textCol, const juce::String& t)
-{
-    g.setColour (fill);
-    g.fillRect (r);
-    g.setColour (textCol);
-    g.setFont (theme::mono (11.0f, true));
-    g.drawText (t, r, juce::Justification::centred);
-}
-
 static void drawColumns (juce::Graphics& g, const Peaks& p, juce::Rectangle<int> area, int x0, int x1, juce::Colour c)
 {
     const float mid = (float) area.getCentreY();
@@ -113,30 +104,35 @@ void WaveformView::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds();
     g.setColour (theme::lcd);
-    g.fillRoundedRectangle (bounds.toFloat(), 4.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.03f));
-    for (int y = bounds.getY() + 10; y < bounds.getBottom(); y += 20) g.fillRect (bounds.getX(), y, bounds.getWidth(), 1);
-    for (int x = bounds.getX() + 10; x < bounds.getRight(); x += 20) g.fillRect (x, bounds.getY(), 1, bounds.getHeight());
+    g.fillRoundedRectangle (bounds.toFloat(), 12.0f);
 
     auto area = bounds.reduced (2, 2);
     const auto* buf = currentBuffer();
 
     if (buf == nullptr)
     {
-        g.setColour (theme::dim);
-        g.setFont (theme::mono (15.0f));
         if (busyText.isNotEmpty())
-            g.drawText (busyText, area, juce::Justification::centred);
-        else
         {
-            g.drawText ("1.  DROP A SAMPLE HERE  (or press LOAD)", area.withTrimmedBottom (area.getHeight() / 2 - 4), juce::Justification::centredBottom);
-            g.drawText ("2.  PRESS GENERATE  (Enter)", area.withTrimmedTop (area.getHeight() / 2 - 10).withHeight (24), juce::Justification::centred);
-            g.setFont (theme::mono (12.0f));
-            g.drawText ("Your own drums: drop a FOLDER of one-shots here, or KIT -> + ADD MY KIT",
-                        area.withTrimmedTop (area.getHeight() / 2 + 26).withHeight (20), juce::Justification::centred);
+            g.setColour (theme::dim);
+            g.setFont (theme::font (15.0f));
+            g.drawText (busyText, area, juce::Justification::centred);
+            return;
         }
-        g.setColour (theme::outline);
-        g.drawRoundedRectangle (bounds.toFloat().reduced (0.5f), 4.0f, 1.0f);
+        // empty: one dashed drop zone and one sentence
+        auto zone = area.reduced (18).toFloat();
+        juce::Path p;
+        p.addRoundedRectangle (zone, 10.0f);
+        const float dash[] = { 5.0f, 5.0f };
+        juce::PathStrokeType (1.0f).createDashedStroke (p, p, dash, 2);
+        g.setColour (theme::outline.brighter (0.25f));
+        g.fillPath (p);
+        g.setColour (theme::text);
+        g.setFont (theme::font (17.0f));
+        g.drawText ("Drop a sample", area.withTrimmedBottom (area.getHeight() / 2), juce::Justification::centredBottom);
+        g.setColour (theme::dim);
+        g.setFont (theme::font (13.5f));
+        g.drawText ("or a folder of one-shots to make it your drum kit",
+                    area.withTrimmedTop (area.getHeight() / 2 + 6).withHeight (22), juce::Justification::centredTop);
         return;
     }
 
@@ -155,24 +151,20 @@ void WaveformView::paint (juce::Graphics& g)
         {
             const int x0 = xOf (sec.startBar * spBar), x1 = xOf ((sec.startBar + sec.numBars) * spBar);
             const auto c = theme::sectionColour (sec.letter);
-            g.setColour (c.withAlpha (0.06f));
-            g.fillRect (area.getX() + x0, area.getY(), x1 - x0, area.getHeight());
-            drawColumns (g, peaks, area.reduced (0, 22).withTrimmedBottom (-12), x0, x1, c);
+            drawColumns (g, peaks, area.reduced (0, 30), x0, x1, c.withAlpha (0.6f));
         }
-        g.setColour (juce::Colours::white.withAlpha (0.05f));
-        for (int b = 1; b < render->numBars; ++b)
-            g.fillRect ((float) (area.getX() + xOf (b * spBar)), (float) area.getY() + 26, 1.0f, (float) area.getHeight() - 26);
         for (auto& sec : render->sections)
         {
             const int x0 = xOf (sec.startBar * spBar);
             if (sec.startBar > 0)
             {
-                g.setColour (theme::bg.withAlpha (0.9f));
-                g.fillRect (area.getX() + x0 - 1, area.getY(), 2, area.getHeight());
+                g.setColour (theme::bg.withAlpha (0.8f));
+                g.fillRect (area.getX() + x0, area.getY(), 1, area.getHeight());
             }
-            drawPill (g, { (float) (area.getX() + x0 + 6), (float) area.getY() + 6, 78.0f, 16.0f },
-                      theme::sectionColour (sec.letter), theme::bg,
-                      juce::String::charToString ((juce::juce_wchar) sec.letter) + " / BAR " + juce::String (sec.startBar + 1));
+            g.setColour (theme::sectionColour (sec.letter));
+            g.setFont (theme::font (12.0f, true));
+            g.drawText (juce::String::charToString ((juce::juce_wchar) sec.letter), area.getX() + x0 + 10, area.getY() + 8, 20, 14,
+                        juce::Justification::centredLeft);
         }
     }
     else if (render != nullptr)
@@ -184,52 +176,37 @@ void WaveformView::paint (juce::Graphics& g)
             const int x0 = xOf (offs[i]);
             const int x1 = i + 1 < offs.size() ? xOf (offs[i + 1]) : w;
             const auto c = (i % 2 == 0) ? theme::accent : theme::accent.withMultipliedSaturation (0.4f);
-            g.setColour (c.withAlpha (i % 2 == 0 ? 0.06f : 0.02f));
-            g.fillRect (area.getX() + x0, area.getY(), x1 - x0, area.getHeight());
-            drawColumns (g, peaks, area.reduced (0, 22).withTrimmedBottom (-12), x0, x1, c);
+            drawColumns (g, peaks, area.reduced (0, 30), x0, x1, c.withAlpha (0.6f));
             g.setColour (theme::bg);
             g.fillRect (area.getX() + x0, area.getY(), 1, area.getHeight());
             if (x1 - x0 > 18)
             {
                 g.setColour (theme::dim);
-                g.setFont (theme::mono (10.5f, true));
-                g.drawText (juce::String ((int) i + 1), area.getX() + x0 + 4, area.getY() + 6, 30, 14, juce::Justification::left);
+                g.setFont (theme::font (11.5f));
+                g.drawText (juce::String ((int) i + 1), area.getX() + x0 + 6, area.getY() + 8, 30, 14, juce::Justification::left);
             }
         }
     }
     else
     {
-        drawColumns (g, peaks, area.reduced (0, 22).withTrimmedBottom (-12), 0, w, theme::lcdText.withAlpha (0.75f));
-        if (analysis != nullptr)
-        {
-            g.setColour (juce::Colours::white.withAlpha (0.06f));
-            for (int b = 0; b < analysis->numBars(); ++b)
-            {
-                const int x = xOf (analysis->beats[(size_t) analysis->barBeat[(size_t) b]]);
-                g.fillRect ((float) (area.getX() + x), (float) area.getY() + 26, 1.0f, (float) area.getHeight() - 26);
-            }
-        }
+        drawColumns (g, peaks, area.reduced (0, 30), 0, w, theme::lcdText.withAlpha (0.6f));
     }
 
     // stem label
-    juce::String label = render == nullptr ? "SAMPLE" : bf::stemLabel (stem).toUpperCase();
-    if (render == nullptr && analysis != nullptr)
-        label << " / " << juce::String (analysis->bpm, 1) << " BPM";
-    const float lw = (float) juce::GlyphArrangement::getStringWidthInt (theme::mono (11.0f, true), label) + 16.0f;
-    drawPill (g, { (float) area.getRight() - lw - 6, (float) area.getY() + 6, lw, 16.0f }, theme::text, theme::bg, label);
+    const juce::String label = render == nullptr ? juce::String ("Sample") : bf::stemLabel (stem);
+    g.setColour (theme::dim);
+    g.setFont (theme::font (12.0f));
+    g.drawText (label, area.withTrimmedRight (12).withTrimmedTop (8).withHeight (14), juce::Justification::centredRight);
 
 
     if (busyText.isNotEmpty())
     {
-        g.setColour (theme::bg.withAlpha (0.65f));
+        g.setColour (theme::lcd.withAlpha (0.75f));
         g.fillRect (area);
-        g.setColour (theme::accent);
-        g.setFont (theme::mono (16.0f, true));
+        g.setColour (theme::text);
+        g.setFont (theme::font (15.0f));
         g.drawText (busyText, area, juce::Justification::centred);
     }
-
-    g.setColour (theme::outline);
-    g.drawRoundedRectangle (bounds.toFloat().reduced (0.5f), 4.0f, 1.0f);
 }
 
 void WaveformView::seekFrom (const juce::MouseEvent& e)

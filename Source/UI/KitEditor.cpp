@@ -4,8 +4,8 @@ using namespace bf;
 
 namespace
 {
-    const juce::Colour voiceColours[] = { juce::Colour (0xffc6f135), juce::Colour (0xffff3e8a), juce::Colour (0xff4fd3ff),
-                                          juce::Colour (0xff7fe0c0), juce::Colour (0xffffb340) };
+    const juce::Colour voiceColours[] = { juce::Colour (0xfff0b14a), juce::Colour (0xffe8746a), juce::Colour (0xff8fb8de),
+                                          juce::Colour (0xff9fd0a8), juce::Colour (0xffc99be0) };
 
     juce::Array<juce::File> toFiles (const juce::StringArray& paths)
     {
@@ -45,18 +45,17 @@ void KitEditor::VoiceRow::paint (juce::Graphics& g)
     auto r = getLocalBounds().toFloat().reduced (1.0f);
     const bool hover = owner.hoverVoice == voice;
     g.setColour (hover ? colour.withAlpha (0.16f) : theme::panel2);
-    g.fillRoundedRectangle (r, 4.0f);
-    g.setColour (hover ? colour : theme::outline);
-    g.drawRoundedRectangle (r, 4.0f, hover ? 2.0f : 1.0f);
+    g.fillRoundedRectangle (r, 8.0f);
 
     auto area = getLocalBounds().reduced (10, 6);
     area.removeFromRight (58 + 5 + 50 + 5 + 50 + 10);
     auto label = area.removeFromLeft (118);
     g.setColour (colour);
-    g.fillRect (label.getX(), label.getY() + 4, 3, label.getHeight() - 8);
-    g.setFont (theme::mono (12.0f, true));
+    g.fillEllipse ((float) label.getX(), (float) label.getCentreY() - 4.0f, 8.0f, 8.0f);
+    g.setFont (theme::font (14.0f));
     g.setColour (theme::text);
-    g.drawText (userkits::voiceLabel (voice), label.withTrimmedLeft (10).removeFromTop (label.getHeight() / 2 + 2),
+    auto name = userkits::voiceLabel (voice).toLowerCase();
+    g.drawText (name.substring (0, 1).toUpperCase() + name.substring (1), label.withTrimmedLeft (10).removeFromTop (label.getHeight() / 2 + 2),
                 juce::Justification::bottomLeft);
     const int n = kit != nullptr ? (int) kit->sounds[(size_t) voice].size() : 0;
     g.setFont (theme::mono (10.0f));
@@ -119,10 +118,9 @@ KitEditor::KitEditor (BeatFlipProcessor& p) : proc (p)
 {
     addAndMakeVisible (list);
     list.setModel (this);
-    list.setRowHeight (30);
-    list.setColour (juce::ListBox::backgroundColourId, theme::lcd);
-    list.setColour (juce::ListBox::outlineColourId, theme::outline);
-    list.setOutlineThickness (1);
+    list.setRowHeight (34);
+    list.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
+    list.setOutlineThickness (0);
 
     for (auto* b : { &newBtn, &importBtn, &sampleBtn, &deleteBtn, &folderBtn, &rescanBtn, &useBtn, &closeBtn })
         addAndMakeVisible (*b);
@@ -206,26 +204,24 @@ void KitEditor::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool
     const auto& k = kits[(size_t) row];
     if (selected)
     {
-        g.setColour (theme::accent.withAlpha (0.14f));
-        g.fillRect (0, 0, w, h);
-        g.setColour (theme::accent);
-        g.fillRect (0, 0, 3, h);
+        g.setColour (theme::panel2);
+        g.fillRoundedRectangle (0.0f, 1.0f, (float) w, (float) h - 2.0f, 8.0f);
     }
-    g.setFont (theme::mono (12.0f, selected));
-    g.setColour (selected ? theme::accent : theme::text);
-    g.drawText (k.name.toUpperCase(), 10, 0, w - 60, h, juce::Justification::centredLeft, true);
+    g.setFont (theme::font (14.0f));
+    g.setColour (selected ? theme::text : theme::dim.brighter (0.2f));
+    g.drawText (k.name, 12, 0, w - 60, h, juce::Justification::centredLeft, true);
 
     // tiny voice map: one dot per voice that has sounds
     for (int v = 0; v < userkits::numVoices; ++v)
     {
-        g.setColour (k.counts[(size_t) v] > 0 ? voiceColours[v] : theme::outline);
+        g.setColour (k.counts[(size_t) v] > 0 ? voiceColours[v] : theme::panel2.brighter (0.15f));
         g.fillEllipse ((float) (w - 52 + v * 9), (float) h * 0.5f - 3.0f, 6.0f, 6.0f);
     }
     if (proc.params.kit == k.id)
     {
         g.setColour (theme::accent);
-        g.setFont (theme::mono (9.0f, true));
-        g.drawText ("IN USE", w - 110, 0, 54, h, juce::Justification::centredRight);
+        g.setFont (theme::font (11.5f));
+        g.drawText ("in use", w - 110, 0, 54, h, juce::Justification::centredRight);
     }
 }
 
@@ -359,13 +355,13 @@ void KitEditor::filesDropped (const juce::StringArray& paths, int x, int y)
 //==============================================================================
 void KitEditor::paint (juce::Graphics& g)
 {
-    theme::drawModule (g, getLocalBounds().withTrimmedTop (8), "07 // MY KITS", theme::accent);
+    theme::drawModule (g, getLocalBounds(), {}, theme::accent);
 
     // title of the selected kit
     auto* info = proc.getUserKitInfo (proc.getEditedKit());
-    g.setFont (theme::mono (15.0f, true));
+    g.setFont (theme::font (17.0f, true));
     g.setColour (theme::text);
-    g.drawText (info != nullptr ? info->name.toUpperCase() : juce::String ("NO KIT SELECTED"), titleArea, juce::Justification::centredLeft, true);
+    g.drawText (info != nullptr ? info->name : juce::String ("No kit selected"), titleArea, juce::Justification::centredLeft, true);
 
     if (info == nullptr)
     {
@@ -405,8 +401,7 @@ void KitEditor::paint (juce::Graphics& g)
 
 void KitEditor::resized()
 {
-    auto r = getLocalBounds().withTrimmedTop (8).reduced (12);
-    r.removeFromTop (8);    // module caption
+    auto r = getLocalBounds().reduced (16);
     messageArea = r.removeFromBottom (18);
     r.removeFromBottom (6);
 
