@@ -94,9 +94,22 @@ static int run (const juce::File& in, const juce::File& outDir, juce::uint32 see
     auto r = generate (*a, p, {}, nullptr, cliKits());
     auto t2 = juce::Time::getMillisecondCounterHiRes();
     if (r == nullptr) { std::cerr << "generation failed\n"; return 1; }
-    std::cout << "generate: " << (t2 - t1) << " ms, bpm " << r->bpm << ", kit " << r->kit << " (" << DrumKit::kitName (r->kit)
+    std::cout << "generate: " << (t2 - t1) << " ms, drive " << r->busDriveDb << " dB, bpm " << r->bpm << ", kit " << r->kit << " (" << DrumKit::kitName (r->kit)
               << "), bars " << r->numBars << ", chops " << r->chopList.size() << ", uses " << r->uses.size() << ", groove " << r->grooveName << ", fx slots " << r->numFxSlots << ", drum hits " << r->drumEvents.size() << "\nsections:";
     for (auto& s : r->sections) std::cout << " " << s.letter << "@" << s.startBar + 1;
+    if (juce::SystemStats::getEnvironmentVariable ("BEATFLIP_CHOP_REPORT", {}).isNotEmpty())
+    {
+        std::cout << "\npads:";
+        for (auto& c : r->chopList) std::cout << " [" << juce::String (c.srcStart / a->sampleRate, 3) << "s +" << juce::String (c.srcLength / a->sampleRate, 2) << "s]";
+        std::cout << "\nfirst 4 bars (16th step:pad):";
+        const double stepLen = r->samplesPerBeat / 4.0;
+        for (auto& u : r->uses)
+        {
+            if (u.outStart >= 64 * stepLen) break;
+            const int step = (int) std::lround (u.outStart / stepLen);
+            std::cout << (step % 16 == 0 ? "\n  |" : " ") << step % 16 << ":" << u.chop;
+        }
+    }
     std::cout << "\nbeat peak " << r->beat.getMagnitude (0, r->beat.getNumSamples())
               << " rms " << r->beat.getRMSLevel (0, 0, r->beat.getNumSamples()) << "\n";
 

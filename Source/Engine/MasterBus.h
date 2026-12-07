@@ -2,6 +2,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <cmath>
+#include <vector>
 
 namespace bf
 {
@@ -24,7 +25,7 @@ public:
         limRel   = coef (0.080);
         // warm tilt: a little more sub, a softer top (the reference records are dark)
         for (auto& f : lowShelf)  f.setCoefficients (juce::IIRCoefficients::makeLowShelf (sr, 90.0, 0.7, juce::Decibels::decibelsToGain (2.0f)));
-        for (auto& f : highShelf) f.setCoefficients (juce::IIRCoefficients::makeHighShelf (sr, 7000.0, 0.6, juce::Decibels::decibelsToGain (-3.0f)));
+        for (auto& f : highShelf) f.setCoefficients (juce::IIRCoefficients::makeHighShelf (sr, std::min (7000.0, 0.4 * sr), 0.6, juce::Decibels::decibelsToGain (-3.0f)));
         reset();
     }
 
@@ -76,25 +77,33 @@ public:
     /** The drive (dB) that brings this mix to about targetRmsDb (dBFS RMS) after the bus. */
     static float findDrive (const juce::AudioBuffer<float>& mix, double sampleRate, float targetRmsDb = -12.0f)
     {
-        // measure on a decimated copy: every 4th sample is plenty for the loudness
-        const int n = mix.getNumSamples();
+        // measured on a copy at a quarter of the rate (2-sample average): close enough for the
+        // loudness and four times faster; the search runs the bus seven times
+        const int n = mix.getNumSamples() / 4;
         if (n <= 0) return 0.0f;
-        auto rmsAfter = [&] (float driveDb)
+        std::vector<float> dl ((size_t) n), dr ((size_t) n);
         {
-            MasterBus bus;
-            bus.prepare (sampleRate);
-            bus.setDriveDb (driveDb);
-            double sum = 0;
-            int count = 0;
             const auto* l = mix.getReadPointer (0);
             const auto* r = mix.getReadPointer (mix.getNumChannels() > 1 ? 1 : 0);
             for (int i = 0; i < n; ++i)
             {
-                float a = l[i], b = r[i];
-                bus.process (a, b);
-                if ((i & 3) == 0) { sum += 0.5 * (a * a + b * b); ++count; }
+                dl[(size_t) i] = 0.5f * (l[4 * i] + l[4 * i + 1]);
+                dr[(size_t) i] = 0.5f * (r[4 * i] + r[4 * i + 1]);
             }
-            return (float) (10.0 * std::log10 (sum / std::max (1, count) + 1.0e-12));
+        }
+        auto rmsAfter = [&] (float driveDb)
+        {
+            MasterBus bus;
+            bus.prepare (sampleRate / 4.0);
+            bus.setDriveDb (driveDb);
+            double sum = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                float a = dl[(size_t) i], b = dr[(size_t) i];
+                bus.process (a, b);
+                sum += 0.5 * (a * a + b * b);
+            }
+            return (float) (10.0 * std::log10 (sum / n + 1.0e-12));
         };
         float lo = 0.0f, hi = 12.0f;
         if (rmsAfter (lo) >= targetRmsDb) return lo;

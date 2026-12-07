@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BeatFlip VERSION 0.7.0 LANGUAGES C CXX)
+project(BeatFlip VERSION 0.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -76,6 +76,7 @@ juce_add_plugin(BeatFlip
 set(BEATFLIP_ENGINE_SOURCES
     Source/Engine/Analysis.cpp
     Source/Engine/Generator.cpp
+    Source/Engine/ChopEngine.cpp
     Source/Engine/DrumSynth.cpp
     Source/Engine/Export.cpp
     Source/Engine/Separator.cpp

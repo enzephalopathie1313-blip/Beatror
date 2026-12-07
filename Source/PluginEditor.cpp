@@ -41,7 +41,6 @@ namespace
         }
     }
 
-    juce::String seedText (juce::uint32 s) { return juce::String::toHexString ((int) (s & 0xffff)).paddedLeft ('0', 4).toUpperCase(); }
 
     //==========================================================================
     class SettingsPanel : public juce::Component
@@ -177,9 +176,9 @@ void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
         }
         case Icon::cross:
         {
-            const float c = s * 0.85f;
-            p.startNewSubPath (cx - c, cy - c); p.lineTo (cx + c, cy + c);
-            p.startNewSubPath (cx + c, cy - c); p.lineTo (cx - c, cy + c);
+            const float d = s * 0.85f;
+            p.startNewSubPath (cx - d, cy - d); p.lineTo (cx + d, cy + d);
+            p.startNewSubPath (cx + d, cy - d); p.lineTo (cx - d, cy + d);
             g.setColour (theme::dim.brighter (0.3f));
             g.strokePath (p, juce::PathStrokeType (1.6f, juce::PathStrokeType::mitered, juce::PathStrokeType::rounded));
             return;
@@ -476,10 +475,10 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     setWantsKeyboardFocus (true);
 
     addAndMakeVisible (logo);
-    for (auto* b : { &modeBeat, &modeChops }) addAndMakeVisible (*b);
-    segmented ({ &modeBeat, &modeChops }, 1);
-    modeBeat.setTooltip ("Straight loops of the sample");
-    modeChops.setTooltip ("Re-arranged chops (MPC style)");
+    for (auto* b : { &modeChops, &modeBeat }) addAndMakeVisible (*b);
+    segmented ({ &modeChops, &modeBeat }, 1);
+    modeChops.setTooltip ("Chops: the sample is cut at its attacks onto pads, and the pads play a new melodic hook (MPC flip)");
+    modeBeat.setTooltip ("Loop: whole bars of the sample looped, as they are on the record");
     modeBeat.onClick = [this] { proc.params.mode = bf::Mode::beat; paramsEdited(); };
     modeChops.onClick = [this] { proc.params.mode = bf::Mode::chops; paramsEdited(); };
 
@@ -1255,8 +1254,8 @@ void BeatFlipEditor::layout()
     kitsBtn.setBounds (header.removeFromRight (64).withSizeKeepingCentre (64, 36));
     header.removeFromRight (20);
     auto modes = header.removeFromRight (150).withSizeKeepingCentre (150, 36);
-    modeBeat.setBounds (modes.removeFromLeft (75));
-    modeChops.setBounds (modes);
+    modeChops.setBounds (modes.removeFromLeft (75));
+    modeBeat.setBounds (modes);
     header.removeFromRight (16);
     lcd.setBounds (header);
     all.removeFromTop (20);

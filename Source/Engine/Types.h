@@ -89,7 +89,7 @@ struct Lab
 /** Everything that defines one generation. Together with the seeds it is fully deterministic. */
 struct GenParams
 {
-    Mode mode = Mode::beat;
+    Mode mode = Mode::chops;   // chops = a real flip (pads + hook), beat = loops of the sample
     DrumsMode drums = DrumsMode::kit;
     int kit = 0;            // 0 = random among the user's kits, else a user kit id (>= 1000)
     int bpm = 0;            // 0 = detected tempo, -1 = host tempo (resolved before generating), else varispeed

@@ -93,11 +93,11 @@ void DrumKit::render (const std::vector<DrumHit>& hits, juce::AudioBuffer<float>
         const int fade = std::min (n, 48);
         for (int i = 0; i < n; ++i)
         {
-            float v = src[i];
+            float x = src[i];
             if (n < s.getNumSamples() && i >= n - fade)
-                v *= (float) (n - i) / (float) fade;
-            l[i] += v * gL;
-            r[i] += v * gR;
+                x *= (float) (n - i) / (float) fade;
+            l[i] += x * gL;
+            r[i] += x * gR;
         }
     }
 }

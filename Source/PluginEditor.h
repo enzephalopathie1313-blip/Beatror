@@ -149,7 +149,7 @@ private:
     juce::TooltipWindow tooltips { this, 600 };
 
     Logo logo;
-    juce::TextButton modeBeat { "Beat" }, modeChops { "Chops" };
+    juce::TextButton modeBeat { "Loop" }, modeChops { "Chops" };
     LcdDisplay lcd;
     juce::TextButton settingsBtn { "Settings" }, kitsBtn { "Kits" }, libraryBtn { "Library" }, historyBtn { "History" };
     IconButton likeBtn { IconButton::Icon::heart }, nopeBtn { IconButton::Icon::cross };

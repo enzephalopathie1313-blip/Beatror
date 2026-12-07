@@ -153,6 +153,13 @@ void WaveformView::paint (juce::Graphics& g)
             const auto c = theme::sectionColour (sec.letter);
             drawColumns (g, peaks, area.reduced (0, 30), x0, x1, c.withAlpha (0.6f));
         }
+        // every chop hit: a small tick under the waveform, so the cutting is visible
+        if (render->params.mode == bf::Mode::chops && render->uses.size() < 4000)
+        {
+            g.setColour (theme::text.withAlpha (0.35f));
+            for (auto& u : render->uses)
+                g.fillRect ((float) (area.getX() + xOf (u.outStart)), (float) area.getBottom() - 12.0f, 1.0f, 6.0f);
+        }
         for (auto& sec : render->sections)
         {
             const int x0 = xOf (sec.startBar * spBar);

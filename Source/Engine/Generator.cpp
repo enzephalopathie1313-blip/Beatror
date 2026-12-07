@@ -1,5 +1,6 @@
 #include "Generator.h"
 #include "MasterBus.h"
+#include "ChopEngine.h"
 #include "UserKits.h"
 #include "DrumSynth.h"
 #include "Taste.h"
@@ -55,7 +56,7 @@ GenParams GenParams::fromVar (const juce::var& v)
     GenParams p;
     if (! v.isObject()) return p;
     auto get = [&] (const char* name, const juce::var& def) { return v.hasProperty (name) ? v[name] : def; };
-    p.mode      = (Mode) juce::jlimit (0, 1, (int) get ("mode", 0));
+    p.mode      = (Mode) juce::jlimit (0, 1, (int) get ("mode", 1));
     p.drums     = (DrumsMode) juce::jlimit (0, 2, (int) get ("drums", 0));
     p.kit       = (int) get ("kit", 0);
     p.bpm       = (int) get ("bpm", 0);
@@ -746,7 +747,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     int L = params.loopBars;
     if (L != 1 && L != 2 && L != 4)
-        L = params.mode == Mode::chops ? chooser.choose ("loop", { { 1, 0.25f }, { 2, 0.5f }, { 4, 0.25f } }, params.seed)
+        L = params.mode == Mode::chops ? chooser.choose ("loop", { { 2, 0.45f }, { 4, 0.55f } }, params.seed)   // region the pads come from
                                        : chooser.choose ("loop", { { 1, 0.08f }, { 2, 0.37f }, { 4, 0.55f } }, params.seed);
     while (L > 1 && L > nBars / 2) L /= 2;
     L = std::max (1, std::min (L, nBars));
@@ -1059,6 +1060,126 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     for (auto& s : timeline) if (s.fx != fxNone) ++r->numFxSlots;
 
     //==========================================================================
+    // chops mode: a real flip. Attacks of the chosen region go on pads, the pads play a short
+    // melodic hook (choked by each other), sections answer each other with other rhythms.
+    struct PlayHit { double out, outLen; int chop; double src, srcLen; bool reverse; float pitch; int div; };
+    std::vector<PlayHit> playHits;
+    bool usePads = false;
+    const double chopRate = bpm / a.bpm;   // varispeed of the source, like the loops
+    if (params.mode == Mode::chops)
+    {
+        // attacks only where the pads can come from (fast on long songs)
+        double lo = 1.0e18, hi = 0;
+        for (auto& [letter, si] : letterSeg)
+        {
+            const int b0 = a.barBeat[(size_t) segs[(size_t) si].startBar];
+            lo = std::min (lo, beatPos (b0));
+            hi = std::max (hi, beatPos (b0 + 4 * L) + 2.0 * period);
+        }
+        const auto onsets = chop::detectOnsets (srcBuf, sr, lo, hi);
+        const int patBars = (L == 1 || rng.nextFloat() < 0.2f) ? 1 : 2;
+        std::map<char, chop::Pattern> pats;
+        for (auto& [letter, si] : letterSeg)
+        {
+            const int b0 = a.barBeat[(size_t) segs[(size_t) si].startBar];
+            const double rs = beatPos (b0), re = beatPos (b0 + 4 * L);
+            const bool haveA = pats.count ('A') > 0 && ! pats['A'].pads.empty();
+            chop::Pattern pt;
+            if (letter != 'A' && haveA && rng.nextFloat() < 0.5f)
+                pt = chop::variantOf (pats['A'], rng);             // same pads, another hook
+            else
+                pt = chop::makePattern (onsets, rs, re, period, patBars, rng);
+            if (pt.pads.empty() && haveA)
+                pt = chop::variantOf (pats['A'], rng);
+            pats[letter] = pt;
+        }
+        usePads = ! pats['A'].pads.empty();
+
+        if (usePads)
+        {
+            for (auto& sl : timeline) sl = Slot();   // the loop timeline is not played
+            r->numFxSlots = 0;
+
+            // lab effects belong to a hit of the pattern, so they come back with the hook
+            struct HitFx { bool reverse = false; float pitch = 1.0f; int div = 1; };
+            std::map<char, std::vector<HitFx>> fxOf;
+            for (auto& [letter, pt] : pats)
+            {
+                auto& v = fxOf[letter];
+                v.resize (pt.hits.size());
+                if (! lab.isActive()) continue;
+                for (auto& f : v)
+                {
+                    if (lab.reverse > 0 && frng.nextFloat() < lab.reverse * 0.3f) f.reverse = true;
+                    if (lab.pitch > 0 && frng.nextFloat() < lab.pitch * 0.3f) f.pitch = pitchSet[frng.nextInt (7)];
+                    if (lab.stutter > 0 && frng.nextFloat() < lab.stutter * 0.3f) f.div = std::array<int, 3> { 2, 3, 4 } [(size_t) frng.nextInt (3)];
+                    if (f.reverse || std::abs (f.pitch - 1.0f) > 1.0e-4f || f.div > 1) ++r->numFxSlots;
+                }
+            }
+
+            std::map<juce::int64, int> chopOf;
+            auto chopIndex = [&] (const chop::Pad& pd)
+            {
+                const auto key = (juce::int64) std::llround (pd.start);
+                auto it = chopOf.find (key);
+                if (it != chopOf.end()) return it->second;
+                const int idx = (int) r->chopList.size();
+                r->chopList.push_back ({ pd.start, pd.length });
+                chopOf[key] = idx;
+                return idx;
+            };
+
+            const double stepLen = spb / 4.0;
+            auto addHit = [&] (const chop::Pattern& pt, int pad, int bar, int step, int lenSteps, const HitFx& f)
+            {
+                const auto& pd = pt.pads[(size_t) pad];
+                const double natural = pd.length / (chopRate * f.pitch) + 0.25 * spb;   // a chop may ring a little past its next attack
+                playHits.push_back ({ (bar * 16 + step) * stepLen, std::min (lenSteps * stepLen, natural),
+                                      chopIndex (pd), pd.start, pd.length, f.reverse, f.pitch, f.div });
+            };
+
+            for (auto& sec : r->sections)
+            {
+                const auto& pt = pats[sec.letter].pads.empty() ? pats['A'] : pats[sec.letter];
+                const auto& fx = pats[sec.letter].pads.empty() ? fxOf['A'] : fxOf[sec.letter];
+                const int pb = std::max (1, pt.steps / 16);
+                for (int j = 0; j < sec.numBars; ++j)
+                {
+                    const int g = sec.startBar + j;
+                    const int pbar = j % pb;
+                    // fills: 1 = 16th stutter on beat 4, 2 = chops drop out for beats 3-4, 3 = resolve home
+                    int vtype = 0;
+                    if (variationBar[(size_t) g])
+                    {
+                        const float x = rng.nextFloat();
+                        vtype = x < 0.35f ? 1 : (x < 0.6f ? 2 : (x < 0.8f ? 3 : 0));
+                    }
+                    int padAt12 = pt.home;
+                    for (size_t k = 0; k < pt.hits.size(); ++k)
+                    {
+                        const auto& h = pt.hits[k];
+                        if (h.step / 16 != pbar) continue;
+                        const int st = h.step % 16;
+                        int lenS = h.lengthSteps, pad = h.pad;
+                        if (st <= 12) padAt12 = pad;
+                        if (vtype == 2 && st >= 8) continue;
+                        if (vtype == 2) lenS = std::min (lenS, 8 - st);
+                        if (vtype == 3 && st >= 8) pad = pt.home;
+                        if (vtype == 1) { if (st >= 12) continue; lenS = std::min (lenS, 12 - st); }
+                        addHit (pt, pad, g, st, lenS, fx[k]);
+                    }
+                    if (vtype == 1)
+                        for (int st = 12; st < 16; ++st) addHit (pt, padAt12, g, st, 1, HitFx());
+                }
+            }
+            for (auto& h : playHits) r->uses.push_back ({ h.chop, h.out, h.outLen });
+
+            juce::String rhythm = pats['A'].rhythmName;
+            r->structure << "  " << juce::String ((int) pats['A'].pads.size()) << " pads, " << rhythm;
+        }
+    }
+
+    //==========================================================================
     // render the sample part
     const int outLen = (int) std::lround (totalBars * 4 * spb);
     auto slotStart = [&] (int i) { return (int) std::lround (i * slotLen); };
@@ -1181,6 +1302,42 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         }
     }
 
+    // chops mode: every hit reads its pad from the attack on, choked by the next hit
+    if (usePads)
+    {
+        const int srcLen = srcBuf.getNumSamples();
+        const int fin = std::max (1, (int) (0.0015 * sr));
+        for (auto& h : playHits)
+        {
+            const int start = (int) std::lround (h.out);
+            const int len = std::max (2, (int) std::lround (h.outLen));
+            const double rr = chopRate * h.pitch;
+            const int div = std::max (1, h.div);
+            const int sub = std::max (2, len / div);
+            const int fout = std::max (1, std::min (sub / 3, (int) (0.012 * sr)));
+            for (int k = 0; k < div; ++k)
+            {
+                const int segStart = start + k * sub;
+                const int segLen = k == div - 1 ? len - k * sub : sub;
+                const double from = h.reverse ? h.src + std::min (h.srcLen, segLen * rr) : h.src;
+                const double dir = h.reverse ? -1.0 : 1.0;
+                const float gain = 1.0f - 0.05f * (float) k;
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const float* src = srcBuf.getReadPointer (ch);
+                    float* dst = sample.getWritePointer (ch);
+                    for (int n = 0; n < segLen; ++n)
+                    {
+                        float g = gain;
+                        if (n < fin) g *= 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) n / (float) fin);
+                        if (n >= segLen - fout) g *= 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) (segLen - n) / (float) fout);
+                        dst[wrap (segStart + n)] += g * hermite (src, srcLen, from + dir * n * rr);
+                    }
+                }
+            }
+        }
+    }
+
     if (shouldExit && shouldExit()) return {};
 
     if (keyPitch)
@@ -1291,15 +1448,15 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         // M/S: side x1.4 above ~250 Hz (the low end stays in the middle)
         juce::IIRFilter sideHp;
         sideHp.setCoefficients (juce::IIRCoefficients::makeHighPass (sr, 250.0, 0.7));
-        auto* L = sample.getWritePointer (0);
-        auto* R = sample.getWritePointer (1);
+        auto* left = sample.getWritePointer (0);
+        auto* right = sample.getWritePointer (1);
         for (int i = 0; i < outLen; ++i)
         {
-            const float m = 0.5f * (L[i] + R[i]);
-            float sd = 0.5f * (L[i] - R[i]);
+            const float m = 0.5f * (left[i] + right[i]);
+            float sd = 0.5f * (left[i] - right[i]);
             sd += 0.4f * sideHp.processSingleSampleRaw (sd);
-            L[i] = m + sd;
-            R[i] = m - sd;
+            left[i] = m + sd;
+            right[i] = m - sd;
         }
     }
 
@@ -1384,7 +1541,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     //==========================================================================
     // chops: merge continuous plain half-beat slots (within a bar) into chops
     std::map<std::pair<int, int>, int> chopIndex;
-    for (int bar = 0; bar < totalBars; ++bar)
+    for (int bar = 0; bar < (usePads ? 0 : totalBars); ++bar)
     {
         int k = 0;
         while (k < 8)
