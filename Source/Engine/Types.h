@@ -36,23 +36,41 @@ struct Analysis
 //==============================================================================
 enum class Mode      { beat = 0, chops = 1 };
 enum class DrumsMode { kit = 0, breakbeat = 1, none = 2 };
+enum class Groove    { autoPick = 0, straight, swing, lazy, drunk, numGrooves };
 
-/** Everything that defines one generation. Together with the seed it is fully deterministic. */
+/** Experimental processing. Every value is 0..1 (0 = off). */
+struct Lab
+{
+    float reverse = 0, stutter = 0, pitch = 0, granular = 0;
+    float tapeStop = 0, crush = 0, wobble = 0, drumChaos = 0;
+
+    static constexpr int numParams = 8;
+    float& operator[] (int i) noexcept       { return (&reverse)[i]; }
+    float  operator[] (int i) const noexcept { return (&reverse)[i]; }
+    bool isActive() const noexcept { for (int i = 0; i < numParams; ++i) if ((*this)[i] > 0.001f) return true; return false; }
+};
+
+/** Everything that defines one generation. Together with the seeds it is fully deterministic. */
 struct GenParams
 {
     Mode mode = Mode::beat;
     DrumsMode drums = DrumsMode::kit;
     int kit = 0;            // 0 = random, 1..numKits
-    int bpm = 0;            // 0 = detected tempo, otherwise varispeed to this tempo
+    int bpm = 0;            // 0 = detected tempo, -1 = host tempo (resolved before generating), else varispeed
     int loopBars = 0;       // 0 = auto, 1, 2 or 4
     int variation = 8;      // 0 = none, 4 or 8 (every Nth bar)
-    int structure = 0;      // 0 = auto, see Generator.cpp for the list
+    int structure = 0;      // 0 = auto, see structureNames()
     int totalBars = 32;     // 16, 32 or 64
     bool stereo = true;
-    int swing = 0;          // 0 = kit default, otherwise percent 50..66
+    int swing = 0;          // 0 = groove default, otherwise percent 50..66
+    Groove groove = Groove::autoPick;
     bool lowCut = true;     // high-pass the sample under the drums
     bool ducking = true;    // duck the sample with the kick
-    juce::uint32 seed = 1;
+    Lab lab;
+
+    juce::uint32 seed = 1;        // sample arrangement
+    juce::uint32 drumSeed = 1;    // drum programming
+    std::vector<int> avoidBars;   // source bars used by recent generations (novelty)
 
     juce::var toVar() const;
     static GenParams fromVar (const juce::var&);
@@ -80,6 +98,13 @@ struct ChopUse
     double outLength = 0;  // samples
 };
 
+struct DrumEvent
+{
+    double time = 0;  // samples
+    int voice = 0;
+    float velocity = 1.0f;
+};
+
 struct Render
 {
     GenParams params;
@@ -88,15 +113,20 @@ struct Render
     int kit = 1;
     int numBars = 32;
     double samplesPerBeat = 0;
+    juce::String grooveName, structure;
 
-    juce::AudioBuffer<float> beat;      // full mix
+    juce::AudioBuffer<float> beat;      // full mix (drums at 0 dB)
     juce::AudioBuffer<float> noDrums;   // sample part only
+    juce::AudioBuffer<float> drums;     // drums only (beat = noDrums + drums)
     juce::AudioBuffer<float> chops;     // every distinct chop, back to back
 
     std::vector<Section> sections;
     std::vector<Chop> chopList;
     std::vector<double> chopFileOffsets;   // start of every chop inside `chops`
     std::vector<ChopUse> uses;
+    std::vector<DrumEvent> drumEvents;
+    std::vector<int> usedSegmentBars;      // source bars of the section loops
+    int numFxSlots = 0;                    // slots changed by the lab
 
     juce::String sampleName;
 

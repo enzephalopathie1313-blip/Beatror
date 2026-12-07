@@ -13,7 +13,7 @@ public:
     explicit IconButton (Icon i) : juce::Button ({}), icon (i) {}
     void setIcon (Icon i) { if (i != icon) { icon = i; repaint(); } }
     void paintButton (juce::Graphics&, bool over, bool down) override;
-    juce::Colour fill = theme::panel2;
+    bool primary = false;
 
 private:
     Icon icon;
@@ -37,16 +37,31 @@ private:
     bool dragging = false;
 };
 
+/** Rotary knob with a caption and a value readout. */
+class Knob : public juce::Component
+{
+public:
+    Knob (const juce::String& name, juce::Colour colour);
+    void resized() override;
+    void paint (juce::Graphics&) override;
+    juce::Slider slider;
+
+private:
+    juce::String name;
+    juce::Colour colour;
+};
+
 class Logo : public juce::Component
 {
 public:
     void paint (juce::Graphics&) override;
 };
 
-class InfoBox : public juce::Component
+/** LCD-style read-out of the current beat. */
+class LcdDisplay : public juce::Component
 {
 public:
-    explicit InfoBox (BeatFlipProcessor& p) : proc (p) {}
+    explicit LcdDisplay (BeatFlipProcessor& p) : proc (p) {}
     void paint (juce::Graphics&) override;
 
 private:
@@ -77,10 +92,13 @@ private:
     void timerCallback() override;
     void refreshFromProcessor();
     void syncControlsFromParams();
+    void paramsEdited();           // schedules a live re-render
     void chooseSample();
     void exportAll();
     void showSettings();
     void jumpSection (int direction);
+    void diceLab();
+    void zeroLab();
 
     BeatFlipProcessor& proc;
     theme::LookAndFeel lnf;
@@ -88,36 +106,44 @@ private:
 
     Logo logo;
     juce::TextButton modeBeat { "Beat" }, modeChops { "Chops" };
-    InfoBox info;
+    LcdDisplay lcd;
     juce::TextButton settingsBtn { "Settings" }, libraryBtn { "Library" };
 
     IconButton toStart { IconButton::Icon::toStart }, prevBtn { IconButton::Icon::prev },
                playBtn { IconButton::Icon::play }, nextBtn { IconButton::Icon::next }, toEnd { IconButton::Icon::toEnd };
-    juce::TextButton loopBtn { "Loop" };
-    juce::Label outLabel { {}, "Out" }, outDb;
-    juce::Slider outSlider;
+    juce::TextButton loopBtn { "Loop" }, syncBtn { "Sync" }, liveBtn { "Live" };
+    juce::Label outLabel { {}, "OUT" }, outValue, drumLabel { {}, "DRUMS" }, drumValue;
+    juce::Slider outSlider, drumSlider;
 
-    juce::Label sampleLabel { {}, "Sample" }, fileLabel;
-    juce::TextButton loadBtn { "Load sample" }, generateBtn { "Generate" };
+    juce::TextButton loadBtn { "Load" }, generateBtn { "Generate" }, mutateBtn { "Mutate" },
+                     rerollDrumsBtn { "New drums" }, rerollChopsBtn { "New chops" };
+    juce::Label fileLabel;
 
     juce::Label drumsLabel { {}, "DRUMS" }, bpmLabel { {}, "BPM" }, loopLabel { {}, "LOOP" },
-                varLabel { {}, "VARIATION" }, secLabel { {}, "SECTIONS" }, outputLabel { {}, "OUTPUT" };
-    juce::TextButton drumsKit { "Kit" }, drumsBreak { "Break" }, drumsOff { "Off" };
-    juce::ComboBox kitBox, bpmBox, loopBox, varBox, secBox;
-    juce::TextButton stereoBtn { "Stereo" }, monoBtn { "Mono" };
+                varLabel { {}, "VARIATION" }, secLabel { {}, "FORM" }, grooveLabel { {}, "GROOVE" },
+                lengthLabel { {}, "LENGTH" }, outputLabel { {}, "OUTPUT" };
+    juce::TextButton drumsKit { "Kit" }, drumsBreak { "Brk" }, drumsOff { "Off" };
+    juce::ComboBox kitBox, bpmBox, loopBox, varBox, secBox, grooveBox, lengthBox;
+    juce::TextButton stereoBtn { "St" }, monoBtn { "Mono" };
+
+    std::vector<std::unique_ptr<Knob>> labKnobs;
+    juce::TextButton diceBtn { "Dice" }, zeroBtn { "Zero" };
 
     WaveformView waveform;
     OverviewView overview;
 
-    StemButton stemBeat, stemNoDrums, stemChops, stemMidi;
-    juce::TextButton exportBtn { "Export..." };
+    std::vector<std::unique_ptr<StemButton>> stemButtons;
+    juce::TextButton exportBtn { "Export" };
     juce::Label statusLabel;
 
     HistoryPanel historyPanel;
 
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> samplePanel;
+    juce::Rectangle<int> engineModule, labModule, outputModule;
     bool dropHover = false;
+    bool wasPlaying = false;
+    int seenParamsVersion = -1;
+    juce::uint32 rerenderAt = 0;
     int devTicks = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BeatFlipEditor)

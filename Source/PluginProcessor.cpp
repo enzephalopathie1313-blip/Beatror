@@ -8,8 +8,13 @@ BeatFlipProcessor::BeatFlipProcessor()
 {
     formats.registerBasicFormats();
     minBpm = settings().getDoubleValue ("minBpm", 70.0);
+    live = settings().getBoolValue ("live", true);
     gainSmoothed.reset (hostRate, 0.05);
     gainSmoothed.setCurrentAndTargetValue (1.0f);
+    drumSmoothed.reset (hostRate, 0.05);
+    drumSmoothed.setCurrentAndTargetValue (1.0f);
+    params.seed = newSeed();
+    params.drumSeed = newSeed();
 }
 
 BeatFlipProcessor::~BeatFlipProcessor()
@@ -17,6 +22,11 @@ BeatFlipProcessor::~BeatFlipProcessor()
     alive->store (false);
     ++jobCounter;
     pool.removeAllJobs (true, 10000);
+}
+
+juce::uint32 BeatFlipProcessor::newSeed()
+{
+    return (juce::uint32) juce::Random::getSystemRandom().nextInt() | 1u;
 }
 
 juce::PropertiesFile& BeatFlipProcessor::settings()
@@ -45,6 +55,7 @@ void BeatFlipProcessor::prepareToPlay (double sampleRate, int)
     const bool rateChanged = std::abs (sampleRate - hostRate) > 1.0;
     hostRate = sampleRate;
     gainSmoothed.reset (sampleRate, 0.05);
+    drumSmoothed.reset (sampleRate, 0.05);
 
     if (rateChanged)
     {
@@ -57,7 +68,7 @@ void BeatFlipProcessor::prepareToPlay (double sampleRate, int)
             auto id = currentEntryId;
             loadSampleThen (analysis->file, [this, r, id]
             {
-                if (r != nullptr) startGenerate (r->params, id, false);
+                if (r != nullptr) startGenerate (r->params, id, GenKind::recall, false);
                 else sendChangeMessage();
             });
         });
@@ -71,6 +82,21 @@ void BeatFlipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     buffer.clear();
 
     gainSmoothed.setTargetValue (juce::Decibels::decibelsToGain (outGainDb.load(), -60.0f));
+    drumSmoothed.setTargetValue (juce::Decibels::decibelsToGain (drumLevelDb.load(), -60.0f));
+
+    bool hostPlaying = false;
+    double ppq = 0.0;
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+        {
+            if (auto b = pos->getBpm()) hostBpm = *b;
+            hostPlaying = pos->getIsPlaying();
+            if (auto q = pos->getPpqPosition()) ppq = *q;
+        }
+
+    const bool sync = syncHost.load();
+    if (sync)
+        playing = hostPlaying;
 
     if (! playing.load())
         return;
@@ -80,36 +106,44 @@ void BeatFlipProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         return;
 
     const auto& r = *audioRender;
-    const auto stem = previewStem.load();
-    const auto& src = stem == 1 ? r.noDrums : (stem == 2 ? r.chops : r.beat);
+    const auto stem = (bf::Stem) previewStem.load();
+    const bool mixBeat = stem == bf::Stem::beat;
+    const auto& src = stem == bf::Stem::noDrums ? r.noDrums
+                    : stem == bf::Stem::drums   ? r.drums
+                    : stem == bf::Stem::chops   ? r.chops
+                                                : r.noDrums;   // beat = noDrums + drums * level
     const int len = src.getNumSamples();
     if (len <= 0) return;
 
     double pos = playPos.load();
+    if (sync && stem != bf::Stem::chops)
+    {
+        pos = std::fmod (ppq * r.samplesPerBeat, (double) len);
+        if (pos < 0) pos += len;
+    }
+
     const int numOut = buffer.getNumSamples();
     const int outCh = buffer.getNumChannels();
-    int written = 0;
+    const int srcCh = src.getNumChannels();
 
-    while (written < numOut)
+    for (int i = 0; i < numOut; ++i)
     {
         int p = (int) pos;
         if (p >= len)
         {
-            if (! loop.load()) { playing = false; pos = 0; break; }
-            p = 0; pos = 0;
+            if (! loop.load() && ! sync) { playing = false; pos = 0; break; }
+            pos = 0; p = 0;
         }
-        const int n = std::min (numOut - written, len - p);
-        for (int ch = 0; ch < outCh; ++ch)
-            buffer.copyFrom (ch, written, src, std::min (ch, src.getNumChannels() - 1), p, n);
-        written += n;
-        pos += n;
-    }
-
-    for (int i = 0; i < numOut; ++i)
-    {
         const float g = gainSmoothed.getNextValue();
+        const float dg = drumSmoothed.getNextValue();
         for (int ch = 0; ch < outCh; ++ch)
-            buffer.getWritePointer (ch)[i] *= g;
+        {
+            const int c = std::min (ch, srcCh - 1);
+            float v = src.getSample (c, p);
+            if (mixBeat) v += r.drums.getSample (c, p) * dg;
+            buffer.setSample (ch, i, v * g);
+        }
+        pos += 1.0;
     }
     playPos = pos;
 }
@@ -122,6 +156,18 @@ void BeatFlipProcessor::setBusy (Busy b, const juce::String& text)
     sendChangeMessage();
 }
 
+void BeatFlipProcessor::setLive (bool b)
+{
+    live = b;
+    settings().setValue ("live", b);
+    settings().saveIfNeeded();
+}
+
+void BeatFlipProcessor::setDrumLevelDb (float db)
+{
+    drumLevelDb = db;
+}
+
 void BeatFlipProcessor::loadSample (const juce::File& file)
 {
     loadSampleThen (file, nullptr);
@@ -131,7 +177,7 @@ void BeatFlipProcessor::loadSampleThen (const juce::File& file, std::function<vo
 {
     const int job = ++jobCounter;
     error.clear();
-    setBusy (Busy::loading, "Analysing " + file.getFileName() + " ...");
+    setBusy (Busy::loading, "ANALYSING " + file.getFileName().toUpperCase() + " ...");
 
     auto aliveFlag = alive;
     const double rate = hostRate, mb = minBpm;
@@ -162,8 +208,73 @@ void BeatFlipProcessor::loadSampleThen (const juce::File& file, std::function<vo
 
 void BeatFlipProcessor::generateNew()
 {
-    params.seed = (juce::uint32) juce::Random::getSystemRandom().nextInt() | 1u;
-    startGenerate (params, {}, true);
+    params.seed = newSeed();
+    params.drumSeed = newSeed();
+    startGenerate (params, {}, GenKind::fresh, true);
+}
+
+void BeatFlipProcessor::rerollDrums()
+{
+    auto p = params;
+    if (render != nullptr) { p.seed = render->params.seed; p.avoidBars = render->params.avoidBars; }
+    p.drumSeed = newSeed();
+    params.drumSeed = p.drumSeed;
+    startGenerate (p, {}, GenKind::fresh, true);
+}
+
+void BeatFlipProcessor::rerollChops()
+{
+    auto p = params;
+    if (render != nullptr) p.drumSeed = render->params.drumSeed;
+    p.seed = newSeed();
+    params.seed = p.seed;
+    startGenerate (p, {}, GenKind::fresh, true);
+}
+
+void BeatFlipProcessor::mutate()
+{
+    auto p = render != nullptr ? render->params : params;
+    auto& rng = juce::Random::getSystemRandom();
+
+    // always change something about the material
+    if (rng.nextFloat() < 0.55f) p.seed = newSeed();
+    else p.drumSeed = newSeed();
+    if (rng.nextFloat() < 0.3f) p.drumSeed = newSeed();
+
+    // nudge the lab; sometimes wake up a sleeping effect
+    for (int i = 0; i < bf::Lab::numParams; ++i)
+        if (p.lab[i] > 0.0f)
+            p.lab[i] = juce::jlimit (0.0f, 1.0f, p.lab[i] + (rng.nextFloat() - 0.5f) * 0.3f);
+    if (rng.nextFloat() < 0.35f)
+    {
+        const int i = rng.nextInt (bf::Lab::numParams);
+        p.lab[i] = juce::jlimit (0.0f, 1.0f, p.lab[i] + 0.15f + 0.25f * rng.nextFloat());
+    }
+
+    if (rng.nextFloat() < 0.25f) p.structure = rng.nextInt (bf::structureNames().size());
+    if (rng.nextFloat() < 0.2f)  { const int l[] = { 0, 1, 2, 4 }; p.loopBars = l[rng.nextInt (4)]; }
+    if (rng.nextFloat() < 0.2f)  p.groove = (bf::Groove) rng.nextInt ((int) bf::Groove::numGrooves);
+    if (rng.nextFloat() < 0.15f) p.mode = p.mode == bf::Mode::beat ? bf::Mode::chops : bf::Mode::beat;
+    if (rng.nextFloat() < 0.15f && p.drums != bf::DrumsMode::none) p.kit = 1 + rng.nextInt (8);
+
+    // keep the user's global choices
+    p.bpm = params.bpm;
+    p.totalBars = params.totalBars;
+    p.stereo = params.stereo;
+    params = p;
+    ++paramsVersion;
+    startGenerate (p, {}, GenKind::fresh, true);
+}
+
+void BeatFlipProcessor::rerender()
+{
+    if (render == nullptr || analysis == nullptr || busy == Busy::loading)
+        return;
+    auto p = params;
+    p.seed = render->params.seed;
+    p.drumSeed = render->params.drumSeed;
+    p.avoidBars = render->params.avoidBars;
+    startGenerate (p, currentEntryId, GenKind::rerender, isPlaying());
 }
 
 void BeatFlipProcessor::recall (const HistoryEntry& entry)
@@ -173,9 +284,9 @@ void BeatFlipProcessor::recall (const HistoryEntry& entry)
     const auto id = entry.id;
 
     if (analysis != nullptr && analysis->file == f)
-        startGenerate (p, id, true);
+        startGenerate (p, id, GenKind::recall, true);
     else if (f.existsAsFile())
-        loadSampleThen (f, [this, p, id] { startGenerate (p, id, true); });
+        loadSampleThen (f, [this, p, id] { startGenerate (p, id, GenKind::recall, true); });
     else
     {
         error = "Sample not found: " + entry.samplePath;
@@ -183,7 +294,7 @@ void BeatFlipProcessor::recall (const HistoryEntry& entry)
     }
 }
 
-void BeatFlipProcessor::startGenerate (const bf::GenParams& p, const juce::String& existingId, bool autoplay)
+void BeatFlipProcessor::startGenerate (bf::GenParams p, const juce::String& existingId, GenKind kind, bool autoplay)
 {
     if (analysis == nullptr)
     {
@@ -192,19 +303,31 @@ void BeatFlipProcessor::startGenerate (const bf::GenParams& p, const juce::Strin
         return;
     }
 
+    const auto path = analysis->file.getFullPathName();
+    if (kind == GenKind::fresh)
+    {
+        p.avoidBars.assign (recentSegments[path].begin(), recentSegments[path].end());
+        if (p.bpm < 0)
+            p.bpm = hostBpm.load() > 20 ? juce::roundToInt (hostBpm.load()) : 0;
+    }
+    else if (p.bpm < 0)
+    {
+        p.bpm = hostBpm.load() > 20 ? juce::roundToInt (hostBpm.load()) : 0;
+    }
+
     const int job = ++jobCounter;
     error.clear();
-    setBusy (Busy::generating, "Generating ...");
+    setBusy (Busy::generating, kind == GenKind::rerender ? "RENDERING ..." : "GENERATING ...");
 
     auto aliveFlag = alive;
     auto a = analysis;
 
-    pool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, a, p, job, aliveFlag, existingId, autoplay]
+    pool.addJob (std::function<juce::ThreadPoolJob::JobStatus()> ([this, a, p, job, aliveFlag, existingId, kind, autoplay, path]
     {
         std::shared_ptr<const bf::Render> r = bf::generate (*a, p,
             [this, job, aliveFlag] { return ! aliveFlag->load() || jobCounter.load() != job; });
 
-        juce::MessageManager::callAsync ([this, aliveFlag, a, r, job, existingId, autoplay]
+        juce::MessageManager::callAsync ([this, aliveFlag, a, r, job, existingId, kind, autoplay, path]
         {
             if (! aliveFlag->load() || job != jobCounter.load())
                 return;
@@ -215,26 +338,39 @@ void BeatFlipProcessor::startGenerate (const bf::GenParams& p, const juce::Strin
                 return;
             }
 
-            auto id = existingId;
-            if (id.isEmpty() || history.find (id) == nullptr)
+            HistoryEntry e;
+            if (auto* existing = history.find (existingId)) e = *existing;
+            e.bars = r->numBars;
+            e.bpm = r->bpm;
+            e.kit = r->kit;
+            e.params = r->params;
+
+            if (kind == GenKind::fresh || existingId.isEmpty() || history.find (existingId) == nullptr)
             {
-                HistoryEntry e;
                 e.id = juce::Uuid().toString();
-                e.samplePath = a->file.getFullPathName();
+                e.samplePath = path;
                 e.sampleName = a->name;
                 e.time = juce::Time::currentTimeMillis();
-                e.number = history.nextNumberFor (e.samplePath);
-                e.bars = r->numBars;
-                e.bpm = r->bpm;
-                e.kit = r->kit;
-                e.params = r->params;
+                e.number = history.nextNumberFor (path);
+                e.favourite = false;
                 history.add (e);
-                id = e.id;
-            }
-            currentEntryId = id;
-            setRender (r);
 
-            playPos = 0.0;
+                auto& recent = recentSegments[path];
+                for (int b : r->usedSegmentBars) recent.push_back (b);
+                while (recent.size() > 12) recent.pop_front();
+            }
+            else if (kind == GenKind::rerender)
+            {
+                history.update (e);
+            }
+            currentEntryId = e.id;
+
+            const double oldPos = playPos.load();
+            setRender (r);
+            if (kind == GenKind::rerender)
+                playPos = std::fmod (oldPos, std::max (1.0, getPreviewLength()));
+            else
+                playPos = 0.0;
             if (autoplay) playing = true;
             setBusy (Busy::idle, {});
         });
@@ -268,7 +404,7 @@ void BeatFlipProcessor::seekToSample (double pos)
 
 void BeatFlipProcessor::setPreviewStem (bf::Stem s)
 {
-    if (s == bf::Stem::chopsMidi) return;
+    if (bf::isMidi (s)) return;
     previewStem = (int) s;
     if (playPos.load() >= getPreviewLength()) playPos = 0.0;
     sendChangeMessage();
@@ -277,10 +413,7 @@ void BeatFlipProcessor::setPreviewStem (bf::Stem s)
 double BeatFlipProcessor::getPreviewLength() const
 {
     if (render == nullptr) return 0;
-    const auto s = getPreviewStem();
-    if (s == bf::Stem::noDrums) return render->noDrums.getNumSamples();
-    if (s == bf::Stem::chops)   return render->chops.getNumSamples();
-    return render->beat.getNumSamples();
+    return getPreviewStem() == bf::Stem::chops ? render->chops.getNumSamples() : render->beat.getNumSamples();
 }
 
 void BeatFlipProcessor::setMinBpm (double v)
@@ -317,12 +450,20 @@ static juce::String baseNameFor (const bf::Render& r, const HistoryEntry* e)
 juce::File BeatFlipProcessor::getStemFile (bf::Stem stem)
 {
     if (render == nullptr) return {};
+    const float level = drumLevelDb.load();
+    if (std::abs (level - stemFilesDrumLevel) > 0.01f)
+    {
+        stemFiles.erase ((int) bf::Stem::beat);
+        stemFilesDrumLevel = level;
+    }
+
     auto it = stemFiles.find ((int) stem);
     if (it != stemFiles.end() && it->second.existsAsFile())
         return it->second;
 
     const auto folder = getRenderFolder().getChildFile (juce::File::createLegalFileName (render->sampleName));
-    auto f = bf::writeStem (*render, stem, folder, baseNameFor (*render, getCurrentEntry()));
+    auto f = bf::writeStem (*render, stem, folder, baseNameFor (*render, getCurrentEntry()),
+                            juce::Decibels::decibelsToGain (level, -60.0f));
     if (f != juce::File())
         stemFiles[(int) stem] = f;
     else
@@ -337,8 +478,9 @@ bool BeatFlipProcessor::exportAll (const juce::File& folder)
 {
     if (render == nullptr) return false;
     bool ok = true;
-    for (auto s : { bf::Stem::beat, bf::Stem::noDrums, bf::Stem::chops, bf::Stem::chopsMidi })
-        ok = bf::writeStem (*render, s, folder, baseNameFor (*render, getCurrentEntry())) != juce::File() && ok;
+    const float g = juce::Decibels::decibelsToGain (drumLevelDb.load(), -60.0f);
+    for (auto s : { bf::Stem::beat, bf::Stem::noDrums, bf::Stem::drums, bf::Stem::chops, bf::Stem::chopsMidi, bf::Stem::drumsMidi })
+        ok = bf::writeStem (*render, s, folder, baseNameFor (*render, getCurrentEntry()), g) != juce::File() && ok;
     return ok;
 }
 
@@ -346,10 +488,12 @@ bool BeatFlipProcessor::exportAll (const juce::File& folder)
 void BeatFlipProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     juce::XmlElement xml ("BeatFlip");
-    xml.setAttribute ("version", 1);
+    xml.setAttribute ("version", 2);
     xml.setAttribute ("params", juce::JSON::toString (params.toVar(), true));
     xml.setAttribute ("gain", (double) outGainDb.load());
+    xml.setAttribute ("drumLevel", (double) drumLevelDb.load());
     xml.setAttribute ("loop", loop.load());
+    xml.setAttribute ("sync", syncHost.load());
     xml.setAttribute ("stem", previewStem.load());
 
     if (analysis != nullptr)
@@ -377,9 +521,12 @@ void BeatFlipProcessor::setStateInformation (const void* data, int size)
     auto apply = [this, x = *xml]
     {
         params = bf::GenParams::fromVar (juce::JSON::parse (x.getStringAttribute ("params")));
+        ++paramsVersion;
         outGainDb = (float) x.getDoubleAttribute ("gain", 0.0);
+        drumLevelDb = (float) x.getDoubleAttribute ("drumLevel", 0.0);
         loop = x.getBoolAttribute ("loop", true);
-        previewStem = juce::jlimit (0, 2, x.getIntAttribute ("stem", 0));
+        syncHost = x.getBoolAttribute ("sync", false);
+        previewStem = juce::jlimit (0, 3, x.getIntAttribute ("stem", 0));
 
         const juce::File sample (x.getStringAttribute ("sample"));
         const auto renderVar = x.hasAttribute ("render") ? juce::JSON::parse (x.getStringAttribute ("render")) : juce::var();
@@ -394,7 +541,7 @@ void BeatFlipProcessor::setStateInformation (const void* data, int size)
                 pendingStateSample = juce::File();
                 pendingStateParams = juce::var();
                 if (renderVar.isObject())
-                    startGenerate (bf::GenParams::fromVar (renderVar), entry, false);
+                    startGenerate (bf::GenParams::fromVar (renderVar), entry, GenKind::recall, false);
                 else
                     sendChangeMessage();
             });

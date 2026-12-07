@@ -16,7 +16,7 @@ HistoryPanel::HistoryPanel (BeatFlipProcessor& p) : proc (p)
 
     addAndMakeVisible (search);
     search.setTextToShowWhenEmpty ("Search", theme::dim);
-    search.setFont (theme::font (14.0f));
+    search.setFont (theme::mono (14.0f));
     search.setIndents (8, 6);
     search.onTextChange = [this] { rebuild(); };
 
@@ -45,23 +45,21 @@ void HistoryPanel::resized()
     r.removeFromTop (8);
     search.setBounds (r.removeFromTop (32));
     r.removeFromTop (8);
-    list.setBounds (r.reduced (1));
+    list.setBounds (r.reduced (2, 6));
 }
 
 void HistoryPanel::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().withTrimmedTop (82).toFloat();
-    g.setColour (theme::panel);
-    g.fillRoundedRectangle (r, 8.0f);
-    g.setColour (theme::outline);
-    g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, 1.0f);
+    auto ri = getLocalBounds().withTrimmedTop (82);
+    theme::drawModule (g, ri, "05 // MEMORY", theme::dim);
+    auto r = ri.toFloat();
 
     if (rows.empty())
     {
         g.setColour (theme::dim);
-        g.setFont (theme::font (14.0f));
-        g.drawFittedText (favTab.getToggleState() ? "No favourites yet.\nStar a generation to keep it here."
-                                                  : "Generated beats will appear here.",
+        g.setFont (theme::mono (14.0f));
+        g.drawFittedText (favTab.getToggleState() ? "NO FAVOURITES YET.\nSTAR A GENERATION TO KEEP IT."
+                                                  : "GENERATED BEATS APPEAR HERE.",
                           r.reduced (16).toNearestInt(), juce::Justification::centredTop, 3);
     }
 }
@@ -149,10 +147,10 @@ void HistoryPanel::paintListBoxItem (int rowIndex, juce::Graphics& g, int w, int
         g.setColour (theme::dim);
         g.fillPath (tri);
         g.setColour (theme::text);
-        g.setFont (theme::font (13.5f, true));
+        g.setFont (theme::mono (13.5f, true));
         g.drawText (row.title, 26, 0, w - 64, h, juce::Justification::centredLeft, true);
         g.setColour (theme::dim);
-        g.setFont (theme::font (12.5f));
+        g.setFont (theme::mono (12.5f));
         g.drawText (juce::String (row.count), w - 36, 0, 28, h, juce::Justification::centredRight);
         return;
     }
@@ -163,9 +161,9 @@ void HistoryPanel::paintListBoxItem (int rowIndex, juce::Graphics& g, int w, int
 
     if (current)
     {
-        g.setColour (theme::accent2.withAlpha (0.16f));
+        g.setColour (theme::accent.withAlpha (0.12f));
         g.fillRect (0, 0, w, h);
-        g.setColour (theme::accent2);
+        g.setColour (theme::accent);
         g.fillRect (0, 0, 3, h);
     }
 
@@ -173,21 +171,21 @@ void HistoryPanel::paintListBoxItem (int rowIndex, juce::Graphics& g, int w, int
     {
         juce::Path star;
         star.addStar ({ 16.0f, (float) h * 0.5f }, 5, 3.0f, 7.0f);
-        if (e.favourite) { g.setColour (theme::accent); g.fillPath (star); }
+        if (e.favourite) { g.setColour (theme::accent2); g.fillPath (star); }
         else { g.setColour (theme::dim.withAlpha (0.6f)); g.strokePath (star, juce::PathStrokeType (1.0f)); }
     }
 
     // play triangle
     juce::Path tri;
     tri.addTriangle (34, (float) h * 0.5f - 5, 34, (float) h * 0.5f + 5, 42, (float) h * 0.5f);
-    g.setColour (current ? theme::accent2 : theme::dim);
+    g.setColour (current ? theme::accent : theme::dim);
     g.fillPath (tri);
 
     g.setColour (theme::text);
-    g.setFont (theme::font (13.0f, current));
+    g.setFont (theme::mono (13.0f, current));
     g.drawText ("#" + juce::String (e.number) + "  " + e.timeText(), 50, 0, 110, h, juce::Justification::centredLeft);
     g.setColour (theme::dim);
-    g.setFont (theme::font (12.5f));
+    g.setFont (theme::mono (12.5f));
     g.drawText (e.describe(), 150, 0, w - 156, h, juce::Justification::centredRight);
 }
 

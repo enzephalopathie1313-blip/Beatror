@@ -5,6 +5,7 @@
 #include "Engine/Types.h"
 #include "Engine/Export.h"
 #include "History.h"
+#include <deque>
 
 class BeatFlipProcessor : public juce::AudioProcessor,
                           public juce::ChangeBroadcaster
@@ -42,11 +43,19 @@ public:
     // Message-thread API used by the editor
     enum class Busy { idle, loading, generating };
 
-    bf::GenParams params;                       // what the next "Generate" uses
+    bf::GenParams params;                       // what the next generation uses
+    int getParamsVersion() const noexcept { return paramsVersion; }   // bumped when the processor changes params
 
     void loadSample (const juce::File&);
-    void generateNew();
+    void generateNew();       // new arrangement + new drums
+    void rerollDrums();       // keep the arrangement, new drums
+    void rerollChops();       // keep the drums, new arrangement
+    void mutate();            // small random step away from the current beat
+    void rerender();          // same seeds, current settings (live editing)
     void recall (const HistoryEntry&);
+
+    bool getLive() const noexcept { return live; }
+    void setLive (bool);
 
     std::shared_ptr<const bf::Analysis> getAnalysis() const { return analysis; }
     std::shared_ptr<const bf::Render> getRender() const { return render; }
@@ -59,7 +68,6 @@ public:
 
     /** Writes the stem (once per render) and returns its file, or {} if nothing is rendered. */
     juce::File getStemFile (bf::Stem);
-    /** Writes all stems into a folder. */
     bool exportAll (const juce::File& folder);
     juce::File getRenderFolder() const;
     void setRenderFolder (const juce::File&);
@@ -74,6 +82,11 @@ public:
     bool getLoop() const noexcept { return loop.load(); }
     void setOutputGainDb (float db) { outGainDb = db; }
     float getOutputGainDb() const noexcept { return outGainDb.load(); }
+    void setDrumLevelDb (float db);
+    float getDrumLevelDb() const noexcept { return drumLevelDb.load(); }
+    void setSyncToHost (bool b) { syncHost = b; }
+    bool getSyncToHost() const noexcept { return syncHost.load(); }
+    double getHostBpm() const noexcept { return hostBpm.load(); }
     void setPreviewStem (bf::Stem);
     bf::Stem getPreviewStem() const noexcept { return (bf::Stem) previewStem.load(); }
     double getPreviewLength() const;
@@ -85,11 +98,14 @@ public:
     History history;
 
 private:
-    void startGenerate (const bf::GenParams&, const juce::String& existingEntryId, bool autoplay);
+    enum class GenKind { fresh, recall, rerender };
+
+    void startGenerate (bf::GenParams, const juce::String& existingEntryId, GenKind, bool autoplay);
     void setRender (std::shared_ptr<const bf::Render>);
     void loadSampleThen (const juce::File&, std::function<void()> then);
     void setBusy (Busy, const juce::String& statusText);
     juce::PropertiesFile& settings();
+    static juce::uint32 newSeed();
 
     juce::AudioFormatManager formats;
     juce::ThreadPool pool { juce::ThreadPoolOptions{}.withNumberOfThreads (1).withThreadName ("BeatFlip worker") };
@@ -103,15 +119,19 @@ private:
 
     juce::String currentEntryId;
     std::map<int, juce::File> stemFiles;               // written stems for the current render
+    float stemFilesDrumLevel = 0.0f;
+    std::map<juce::String, std::deque<int>> recentSegments;   // per sample path: source bars used lately
 
     Busy busy = Busy::idle;
     juce::String status, error;
+    int paramsVersion = 0;
+    bool live = true;
 
-    std::atomic<bool> playing { false }, loop { true };
-    std::atomic<double> playPos { 0.0 };
-    std::atomic<float> outGainDb { 0.0f };
+    std::atomic<bool> playing { false }, loop { true }, syncHost { false };
+    std::atomic<double> playPos { 0.0 }, hostBpm { 0.0 };
+    std::atomic<float> outGainDb { 0.0f }, drumLevelDb { 0.0f };
     std::atomic<int> previewStem { 0 };
-    juce::SmoothedValue<float> gainSmoothed;
+    juce::SmoothedValue<float> gainSmoothed, drumSmoothed;
 
     double hostRate = 44100.0;
     double minBpm = 70.0;

@@ -10,8 +10,10 @@ juce::String stemLabel (Stem s)
     {
         case Stem::beat:      return "Beat";
         case Stem::noDrums:   return "No drums";
+        case Stem::drums:     return "Drums";
         case Stem::chops:     return "Chops";
         case Stem::chopsMidi: return "Chops MIDI";
+        case Stem::drumsMidi: return "Drums MIDI";
     }
     return {};
 }
@@ -94,7 +96,39 @@ bool writeChopsMidi (const juce::File& file, const Render& render)
     return mf.writeTo (out, 1);
 }
 
-juce::File writeStem (const Render& render, Stem stem, const juce::File& folder, const juce::String& baseName)
+bool writeDrumsMidi (const juce::File& file, const Render& render)
+{
+    constexpr int ppq = 960;
+    static const int notes[] = { 36, 38, 42, 46, 37 };   // kick, snare, closed hat, open hat, rim
+    juce::MidiMessageSequence seq;
+    seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::lround (60000000.0 / render.bpm)), 0);
+    seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (4, 4), 0);
+    seq.addEvent (juce::MidiMessage::textMetaEvent (3, "BeatFlip drums"), 0);
+
+    const double sixteenth = ppq / 4.0;
+    for (auto& e : render.drumEvents)
+    {
+        const double on = std::round (e.time / render.samplesPerBeat * ppq);
+        const int note = notes[juce::jlimit (0, 4, e.voice)];
+        const auto vel = (juce::uint8) juce::jlimit (1, 127, (int) std::lround (e.velocity * 110.0f));
+        seq.addEvent (juce::MidiMessage::noteOn (10, note, vel), on);
+        seq.addEvent (juce::MidiMessage::noteOff (10, note), on + sixteenth * 0.9);
+    }
+    seq.addEvent (juce::MidiMessage::endOfTrack(), render.numBars * 4.0 * ppq);
+    seq.sort();
+    seq.updateMatchedPairs();
+
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote (ppq);
+    mf.addTrack (seq);
+    file.deleteFile();
+    juce::FileOutputStream out (file);
+    if (out.failedToOpen())
+        return false;
+    return mf.writeTo (out, 1);
+}
+
+juce::File writeStem (const Render& render, Stem stem, const juce::File& folder, const juce::String& baseName, float drumGain)
 {
     if (! folder.createDirectory())
         return {};
@@ -107,7 +141,24 @@ juce::File writeStem (const Render& render, Stem stem, const juce::File& folder,
         case Stem::beat:
         {
             auto f = folder.getChildFile (name + ".wav");
-            return writeWav (f, render.beat, render.sampleRate, render.bpm, beats) ? f : juce::File();
+            if (std::abs (drumGain - 1.0f) < 0.001f)
+                return writeWav (f, render.beat, render.sampleRate, render.bpm, beats) ? f : juce::File();
+            juce::AudioBuffer<float> mix (render.noDrums);
+            for (int ch = 0; ch < mix.getNumChannels(); ++ch)
+                mix.addFrom (ch, 0, render.drums, ch, 0, mix.getNumSamples(), drumGain);
+            const float peak = mix.getMagnitude (0, mix.getNumSamples());
+            if (peak > 0.99f) mix.applyGain (0.99f / peak);
+            return writeWav (f, mix, render.sampleRate, render.bpm, beats) ? f : juce::File();
+        }
+        case Stem::drums:
+        {
+            auto f = folder.getChildFile (name + ".wav");
+            return writeWav (f, render.drums, render.sampleRate, render.bpm, beats) ? f : juce::File();
+        }
+        case Stem::drumsMidi:
+        {
+            auto f = folder.getChildFile (name + ".mid");
+            return writeDrumsMidi (f, render) ? f : juce::File();
         }
         case Stem::noDrums:
         {

@@ -2,3 +2,4 @@ build/
 JUCE/
 *.user
 .vs/
+*.zip

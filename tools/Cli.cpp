@@ -7,6 +7,8 @@
 #include "Engine/Export.h"
 #include "Engine/DrumSynth.h"
 #include <iostream>
+#include <set>
+#include <iterator>
 #include <cmath>
 
 using namespace bf;
@@ -47,7 +49,7 @@ static int makeTest (const juce::File& out, double bpm, double seconds, double o
     return writeWav (out, b, sr, 0, 0) ? 0 : 1;
 }
 
-static int run (const juce::File& in, const juce::File& outDir, juce::uint32 seed, Mode mode, int kit, int bpm)
+static int run (const juce::File& in, const juce::File& outDir, juce::uint32 seed, Mode mode, int kit, int bpm, float lab)
 {
     juce::AudioFormatManager fm;
     fm.registerBasicFormats();
@@ -69,20 +71,79 @@ static int run (const juce::File& in, const juce::File& outDir, juce::uint32 see
     p.mode = mode;
     p.kit = kit;
     p.bpm = bpm;
+    p.drumSeed = seed * 3 + 1;
+    for (int i = 0; i < Lab::numParams; ++i) p.lab[i] = lab;
     auto r = generate (*a, p, {});
     auto t2 = juce::Time::getMillisecondCounterHiRes();
     if (r == nullptr) { std::cerr << "generation failed\n"; return 1; }
     std::cout << "generate: " << (t2 - t1) << " ms, bpm " << r->bpm << ", kit " << r->kit << " (" << DrumKit::kitName (r->kit)
-              << "), bars " << r->numBars << ", chops " << r->chopList.size() << ", uses " << r->uses.size() << "\nsections:";
+              << "), bars " << r->numBars << ", chops " << r->chopList.size() << ", uses " << r->uses.size() << ", groove " << r->grooveName << ", fx slots " << r->numFxSlots << ", drum hits " << r->drumEvents.size() << "\nsections:";
     for (auto& s : r->sections) std::cout << " " << s.letter << "@" << s.startBar + 1;
     std::cout << "\nbeat peak " << r->beat.getMagnitude (0, r->beat.getNumSamples())
               << " rms " << r->beat.getRMSLevel (0, 0, r->beat.getNumSamples()) << "\n";
 
-    for (auto s : { Stem::beat, Stem::noDrums, Stem::chops, Stem::chopsMidi })
+    for (auto s : { Stem::beat, Stem::noDrums, Stem::drums, Stem::chops, Stem::chopsMidi, Stem::drumsMidi })
     {
         auto f = writeStem (*r, s, outDir, a->name + " #" + juce::String ((int) seed));
         std::cout << "wrote " << f.getFullPathName() << " (" << f.getSize() << " bytes)\n";
     }
+    return 0;
+}
+
+// Measures how different consecutive generations are.
+static int variety (const juce::File& in, int n, bool novelty)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    juce::String error;
+    auto a = loadAndAnalyse (in, fm, 44100.0, 70.0, {}, error);
+    if (a == nullptr) { std::cerr << error << "\n"; return 1; }
+
+    std::vector<std::vector<int>> grids;       // first 2 bars of drums as a 16th grid (voice*32+step)
+    std::vector<int> aStarts;
+    std::vector<int> recent;
+    std::set<juce::String> kickBars;
+    for (int i = 0; i < n; ++i)
+    {
+        GenParams p;
+        p.seed = (juce::uint32) (1000 + i * 7);
+        p.drumSeed = (juce::uint32) (5000 + i * 13);
+        if (novelty) p.avoidBars = recent;
+        auto r = generate (*a, p, {});
+        if (r == nullptr) continue;
+        std::vector<int> grid;
+        juce::String kicks;
+        for (auto& e : r->drumEvents)
+        {
+            const int step = (int) std::lround (e.time / (r->samplesPerBeat / 4));
+            if (step < 32) grid.push_back (e.voice * 32 + step);
+            if (step < 16 && e.voice == 0) kicks << step << ",";
+        }
+        std::sort (grid.begin(), grid.end());
+        grid.erase (std::unique (grid.begin(), grid.end()), grid.end());
+        grids.push_back (grid);
+        kickBars.insert (kicks);
+        aStarts.push_back (r->usedSegmentBars.empty() ? -1 : r->usedSegmentBars.front());
+        for (int b : r->usedSegmentBars) recent.push_back (b);
+        while (recent.size() > 12) recent.erase (recent.begin());
+    }
+
+    double jac = 0;
+    int pairs = 0;
+    for (size_t i = 1; i < grids.size(); ++i)
+    {
+        std::vector<int> inter, uni;
+        std::set_intersection (grids[i].begin(), grids[i].end(), grids[i - 1].begin(), grids[i - 1].end(), std::back_inserter (inter));
+        std::set_union (grids[i].begin(), grids[i].end(), grids[i - 1].begin(), grids[i - 1].end(), std::back_inserter (uni));
+        if (! uni.empty()) { jac += (double) inter.size() / uni.size(); ++pairs; }
+    }
+    int sameA = 0;
+    for (size_t i = 1; i < aStarts.size(); ++i) if (aStarts[i] == aStarts[i - 1]) ++sameA;
+    std::set<int> uniqueA (aStarts.begin(), aStarts.end());
+    std::cout << "generations " << grids.size() << ", sample bars " << a->numBars()
+              << "\ndrum grid similarity (consecutive, Jaccard): " << (pairs ? jac / pairs : 0)
+              << "\nunique kick bars: " << kickBars.size()
+              << "\nunique A-loop sources: " << uniqueA.size() << ", same A as previous: " << sameA << "\n";
     return 0;
 }
 
@@ -101,7 +162,12 @@ int main (int argc, char* argv[])
                     args.size() > 3 ? (juce::uint32) args[3].getIntValue() : 1u,
                     args[4] == "chops" ? Mode::chops : Mode::beat,
                     args.size() > 5 ? args[5].getIntValue() : 0,
-                    args.size() > 6 ? args[6].getIntValue() : 0);
+                    args.size() > 6 ? args[6].getIntValue() : 0,
+                    args.size() > 7 ? (float) args[7].getDoubleValue() : 0.0f);
+
+    if (args[0] == "variety" && args.size() >= 2)
+        return variety (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),
+                        args.size() > 2 ? args[2].getIntValue() : 30, args[3] != "off");
 
     std::cout << "usage:\n  BeatFlipCli make-test <out.wav> <bpm> <seconds> [offset]\n"
                  "  BeatFlipCli run <in> <outDir> [seed] [beat|chops] [kit] [bpm]\n";

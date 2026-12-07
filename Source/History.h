@@ -30,6 +30,7 @@ public:
     const HistoryEntry* find (const juce::String& id) const;
 
     void add (const HistoryEntry&);
+    void update (const HistoryEntry&);
     void toggleFavourite (const juce::String& id);
     void remove (const juce::String& id);
     int nextNumberFor (const juce::String& samplePath) const;

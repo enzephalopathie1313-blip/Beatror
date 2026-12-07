@@ -2,8 +2,10 @@
 
 juce::String HistoryEntry::describe() const
 {
-    return juce::String (bars) + "b  " + juce::String (juce::roundToInt (bpm)) + " BPM  "
-         + (params.drums == bf::DrumsMode::none ? juce::String ("no drums") : "k" + juce::String (kit).paddedLeft ('0', 2));
+    juce::String s = juce::String (bars) + "b " + juce::String (juce::roundToInt (bpm)) + " "
+         + (params.drums == bf::DrumsMode::none ? juce::String ("--") : "k" + juce::String (kit).paddedLeft ('0', 2));
+    if (params.lab.isActive()) s << " *";
+    return s;
 }
 
 juce::String HistoryEntry::timeText() const
@@ -91,6 +93,14 @@ void History::add (const HistoryEntry& e)
         if (it == entries.rend()) break;
         entries.erase (std::next (it).base());
     }
+    save();
+    sendChangeMessage();
+}
+
+void History::update (const HistoryEntry& e)
+{
+    for (auto& x : entries)
+        if (x.id == e.id) x = e;
     save();
     sendChangeMessage();
 }

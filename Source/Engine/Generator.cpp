@@ -8,6 +8,8 @@ namespace bf
 {
 
 //==============================================================================
+static const char* labKeys[Lab::numParams] = { "reverse", "stutter", "pitch", "granular", "tapeStop", "crush", "wobble", "drumChaos" };
+
 juce::var GenParams::toVar() const
 {
     auto* o = new juce::DynamicObject();
@@ -21,9 +23,19 @@ juce::var GenParams::toVar() const
     o->setProperty ("totalBars", totalBars);
     o->setProperty ("stereo", stereo);
     o->setProperty ("swing", swing);
+    o->setProperty ("groove", (int) groove);
     o->setProperty ("lowCut", lowCut);
     o->setProperty ("ducking", ducking);
     o->setProperty ("seed", (juce::int64) seed);
+    o->setProperty ("drumSeed", (juce::int64) drumSeed);
+
+    auto* l = new juce::DynamicObject();
+    for (int i = 0; i < Lab::numParams; ++i) l->setProperty (labKeys[i], lab[i]);
+    o->setProperty ("lab", juce::var (l));
+
+    juce::Array<juce::var> avoid;
+    for (int b : avoidBars) avoid.add (b);
+    o->setProperty ("avoid", avoid);
     return juce::var (o);
 }
 
@@ -42,16 +54,24 @@ GenParams GenParams::fromVar (const juce::var& v)
     p.totalBars = (int) get ("totalBars", 32);
     p.stereo    = (bool) get ("stereo", true);
     p.swing     = (int) get ("swing", 0);
+    p.groove    = (Groove) juce::jlimit (0, (int) Groove::numGrooves - 1, (int) get ("groove", 0));
     p.lowCut    = (bool) get ("lowCut", true);
     p.ducking   = (bool) get ("ducking", true);
     p.seed      = (juce::uint32) (juce::int64) get ("seed", 1);
+    p.drumSeed  = (juce::uint32) (juce::int64) get ("drumSeed", (juce::int64) p.seed * 31 + 7);
+
+    const auto l = v["lab"];
+    for (int i = 0; i < Lab::numParams; ++i)
+        p.lab[i] = juce::jlimit (0.0f, 1.0f, (float) (double) (l.hasProperty (labKeys[i]) ? l[labKeys[i]] : juce::var (0.0)));
+
+    if (auto* arr = v["avoid"].getArray())
+        for (auto& b : *arr) p.avoidBars.push_back ((int) b);
     return p;
 }
 
-juce::StringArray structureNames()
-{
-    return { "Auto", "ABAC", "AABA", "ABAB", "ABCA", "AABB", "A" };
-}
+juce::StringArray structureNames() { return { "Auto", "ABAC", "AABA", "ABAB", "ABCA", "AABB", "ABCD", "A" }; }
+juce::StringArray grooveNames()    { return { "Auto", "Straight", "Swing", "Lazy", "Drunk" }; }
+juce::StringArray labNames()       { return { "Reverse", "Stutter", "Pitch", "Grain", "Tape stop", "Crush", "Wobble", "Drum chaos" }; }
 
 //==============================================================================
 namespace
@@ -75,6 +95,8 @@ namespace
         const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
         return ((c3 * f + c2) * f + c1) * f + x0;
     }
+
+    inline float hann (float x) { return 0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * x); }
 
     int weightedPick (std::vector<std::pair<int, float>> items, int topK, juce::Random& rng)
     {
@@ -101,6 +123,55 @@ namespace
     };
 
     //==========================================================================
+    // A half-beat slot of the output timeline
+    enum SlotFx { fxNone = 0, fxReverse = 1, fxStutter = 2, fxPitch = 4, fxGrain = 8 };
+
+    struct Slot
+    {
+        int hb = -1;          // half-beat index in the source, -1 = silence
+        int fx = fxNone;
+        float pitch = 1.0f;   // playback-rate multiplier for fxPitch
+        int div = 1;          // repeats for fxStutter
+    };
+
+    bool continuous (const Slot& a, const Slot& b)
+    {
+        return a.hb >= 0 && b.hb == a.hb + 1 && a.fx == fxNone && b.fx == fxNone;
+    }
+
+    const float pitchSet[] = { 0.5f, 0.6674f, 0.7491f, 0.8909f, 1.3348f, 1.4983f, 2.0f };
+
+    /** Applies lab effects to a beat (two half-beat slots). */
+    void maybeFxBeat (Slot* s, const Lab& lab, juce::Random& rng, float boost)
+    {
+        auto chance = [&] (float amount, float scale) { return amount > 0 && rng.nextFloat() < amount * scale * boost; };
+        const bool onlySecondHalf = rng.nextFloat() < 0.35f;
+        Slot* first = onlySecondHalf ? s + 1 : s;
+        Slot* last = s + 1;
+
+        if (chance (lab.reverse, 0.35f))
+            for (Slot* x = first; x <= last; ++x) x->fx |= fxReverse;
+
+        if (chance (lab.stutter, 0.35f))
+        {
+            const int divs[] = { 2, 3, 4, 6, 8 };
+            const int maxIdx = 1 + (int) std::round (lab.stutter * 3.5f);
+            const int div = divs[rng.nextInt (std::min (5, maxIdx + 1))];
+            for (Slot* x = first; x <= last; ++x) { x->fx |= fxStutter; x->div = div; }
+            if (! onlySecondHalf && rng.nextFloat() < 0.5f) s[1].hb = s[0].hb;   // repeat the same half twice
+        }
+
+        if (chance (lab.pitch, 0.35f))
+        {
+            const float p = pitchSet[rng.nextInt (7)];
+            for (Slot* x = first; x <= last; ++x) { x->fx |= fxPitch; x->pitch = p; }
+        }
+
+        if (chance (lab.granular, 0.3f))
+            for (Slot* x = first; x <= last; ++x) x->fx |= fxGrain;
+    }
+
+    //==========================================================================
     // Drum programming
     struct DrumPattern
     {
@@ -108,37 +179,69 @@ namespace
         std::array<float, 32> kick {}, snare {}, hat {}, open {}, rim {};
     };
 
-    const char* kitKicks[] =
+    const char* classicKicks[] =
     {
         "x.........x.....", "x.......x.x.....", "x......x..x.....", "x.x.......x..x..",
         "x.....x...x.....", "x........xx.....", "x.....x.x.......", "x..x......x.....",
-        "x.........x..x..",
+        "x.........x..x..", "x.x....x..x.....", "x..x..x...x.....",
     };
 
-    const char* breakKicks[] =
+    /** Probabilistic kick: every step has a weight, the bar is drawn with constraints. */
+    void drawKickBar (DrumPattern& p, int bar, bool busy, float density, juce::Random& rng)
     {
-        "x.x.......x..x..", "x..x..x...x.....", "x.x...x...x.x...", "x......x.xx.....",
-        "x.x.......xx....",
-    };
+        const int o = bar * 16;
+        if (rng.nextFloat() < 0.35f)
+        {
+            const char* s = classicKicks[rng.nextInt ((int) (sizeof (classicKicks) / sizeof (classicKicks[0])))];
+            for (int i = 0; i < 16; ++i)
+                if (s[i] == 'x') p.kick[(size_t) (o + i)] = (i % 4 == 0) ? 1.0f : 0.85f;
+            return;
+        }
 
-    template <size_t N>
-    const char* pickFrom (const char* (&bank)[N], juce::Random& rng) { return bank[(size_t) rng.nextInt ((int) N)]; }
+        static const float weights[16]     = { 1.0f, 0.04f, 0.22f, 0.14f, 0.02f, 0.05f, 0.2f, 0.25f, 0.3f, 0.2f, 0.7f, 0.15f, 0.02f, 0.3f, 0.15f, 0.08f };
+        static const float busyWeights[16] = { 1.0f, 0.08f, 0.45f, 0.2f, 0.03f, 0.1f, 0.35f, 0.3f, 0.35f, 0.3f, 0.75f, 0.3f, 0.03f, 0.4f, 0.25f, 0.15f };
+        const auto* w = busy ? busyWeights : weights;
+        const int maxKicks = busy ? 6 : 4;
 
-    void applyKick (DrumPattern& p, int bar, const char* s)
-    {
-        for (int i = 0; i < 16; ++i)
-            if (s[i] == 'x') p.kick[(size_t) (bar * 16 + i)] = (i % 4 == 0) ? 1.0f : 0.85f;
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            std::array<float, 16> bar16 {};
+            int count = 0;
+            for (int i = 0; i < 16; ++i)
+                if (rng.nextFloat() < std::min (1.0f, w[i] * density) && count < maxKicks)
+                {
+                    bar16[(size_t) i] = (i % 4 == 0) ? 1.0f : 0.8f + 0.15f * rng.nextFloat();
+                    ++count;
+                }
+            bar16[0] = 1.0f;
+            if (count >= 2 || attempt == 7)
+            {
+                for (int i = 0; i < 16; ++i) p.kick[(size_t) (o + i)] = bar16[(size_t) i];
+                return;
+            }
+        }
     }
 
-    DrumPattern makePattern (DrumsMode mode, int hatStyle, bool halfTime, juce::Random& rng)
+    void euclid (std::array<float, 32>& line, int pulses, int steps, int rotate, float vel)
+    {
+        for (int i = 0; i < 32; ++i)
+        {
+            const int k = ((i + rotate) % steps + steps) % steps;
+            if ((k * pulses) % steps < pulses) line[(size_t) i] = vel;
+        }
+    }
+
+    DrumPattern makePattern (DrumsMode mode, int hatStyle, bool halfTime, float chaos, juce::Random& rng)
     {
         DrumPattern p;
         const bool brk = mode == DrumsMode::breakbeat;
+        const float density = 0.75f + 0.5f * rng.nextFloat();
 
-        const char* k1 = brk ? pickFrom (breakKicks, rng) : pickFrom (kitKicks, rng);
-        const char* k2 = rng.nextFloat() < 0.5f ? k1 : (brk ? pickFrom (breakKicks, rng) : pickFrom (kitKicks, rng));
-        applyKick (p, 0, k1);
-        applyKick (p, 1, k2);
+        drawKickBar (p, 0, brk, density, rng);
+        if (rng.nextFloat() < 0.5f)
+            for (int i = 0; i < 16; ++i) p.kick[(size_t) (16 + i)] = p.kick[(size_t) i];
+        else
+            drawKickBar (p, 1, brk, density, rng);
 
         for (int bar = 0; bar < 2; ++bar)
         {
@@ -146,35 +249,41 @@ namespace
             if (halfTime)
             {
                 p.snare[(size_t) (o + 8)] = 1.0f;
-                for (int i = 1; i < 16; ++i) if (i != 10) p.kick[(size_t) (o + i)] = 0;
-                p.kick[(size_t) (o + 10)] = bar == 1 ? 0.8f : 0.0f;
+                for (int i = 1; i < 16; ++i) if (i != 10 && i != 13) p.kick[(size_t) (o + i)] = 0;
             }
             else
             {
                 p.snare[(size_t) (o + 4)] = 1.0f;
                 p.snare[(size_t) (o + 12)] = 1.0f;
+                if (rng.nextFloat() < 0.08f) { p.snare[(size_t) (o + 12)] = 0; p.snare[(size_t) (o + 13)] = 1.0f; } // late backbeat
+                p.kick[(size_t) (o + 4)] = 0;
+                p.kick[(size_t) (o + 12)] = 0;
             }
 
-            const float ghostChance = brk ? 0.9f : 0.35f;
-            const int ghostSteps[] = { 7, 9, 15, 14, 10 };
-            const int numGhosts = brk ? 2 + rng.nextInt (2) : 1;
-            if (rng.nextFloat() < ghostChance)
-                for (int g = 0; g < numGhosts; ++g)
-                {
-                    const int s = ghostSteps[rng.nextInt (brk ? 5 : 3)];
-                    if (p.snare[(size_t) (o + s)] <= 0.0f)
-                        p.snare[(size_t) (o + s)] = 0.2f + 0.12f * rng.nextFloat();
-                }
+            // ghost notes
+            const int ghostSteps[] = { 7, 9, 15, 14, 10, 6, 3 };
+            const int numGhosts = brk ? 2 + rng.nextInt (3) : (rng.nextFloat() < 0.45f ? 1 + rng.nextInt (2) : 0);
+            for (int g = 0; g < numGhosts; ++g)
+            {
+                const int s = ghostSteps[rng.nextInt (brk ? 7 : 4)];
+                if (p.snare[(size_t) (o + s)] <= 0.0f)
+                    p.snare[(size_t) (o + s)] = 0.18f + 0.14f * rng.nextFloat();
+            }
 
+            // hats
             for (int i = 0; i < 16; ++i)
             {
                 float v = 0;
                 switch (hatStyle)
                 {
-                    case 0: v = (i % 2 == 0) ? ((i % 4 == 0) ? 0.85f : 0.6f) : 0.0f; break;
-                    case 1: { const float vel[] = { 0.85f, 0.32f, 0.6f, 0.32f }; v = vel[i % 4]; break; }
-                    case 2: v = (i % 2 == 0) ? ((i % 4 == 0) ? 0.8f : 0.55f) : 0.0f; break;
-                    default: v = (i % 4 == 2) ? 0.8f : ((i % 4 == 0) ? 0.45f : 0.0f); break;
+                    case 0: v = (i % 2 == 0) ? ((i % 4 == 0) ? 0.85f : 0.6f) : 0.0f; break;                         // 8ths
+                    case 1: { const float vel[] = { 0.85f, 0.32f, 0.6f, 0.32f }; v = vel[i % 4]; break; }           // 16ths
+                    case 2: v = (i % 2 == 0) ? ((i % 4 == 0) ? 0.8f : 0.55f) : 0.0f; break;                         // 8ths + open
+                    case 3: v = (i % 4 == 2) ? 0.8f : ((i % 4 == 0) ? 0.4f : 0.0f); break;                          // offbeat
+                    case 4: v = (rng.nextFloat() < 0.75f) ? ((i % 2 == 0) ? 0.75f : 0.35f) : 0.0f; break;           // 16ths with holes
+                    case 5: break;                                                                                     // euclid (below)
+                    case 6: { const int s332[] = { 0, 3, 6, 8, 11, 14 }; for (int k : s332) if (k == i) v = (i == 0 || i == 8) ? 0.85f : 0.6f; break; }
+                    default: v = (i % 4 == 0) ? 0.7f : 0.0f; break;                                                 // quarters
                 }
                 p.hat[(size_t) (o + i)] = v;
             }
@@ -182,6 +291,43 @@ namespace
             {
                 p.hat[(size_t) (o + 14)] = 0;
                 p.open[(size_t) (o + 14)] = 0.7f;
+            }
+        }
+
+        if (hatStyle == 5)
+        {
+            const int pulses[] = { 5, 7, 9, 11 };
+            euclid (p.hat, pulses[rng.nextInt (4)], 16, rng.nextInt (16), 0.65f);
+            for (int i = 0; i < 32; i += 4) if (p.hat[(size_t) i] > 0) p.hat[(size_t) i] = 0.85f;
+        }
+
+        // percussion line (rim)
+        if (rng.nextFloat() < 0.2f + chaos * 0.5f)
+        {
+            if (rng.nextFloat() < 0.5f) euclid (p.rim, 3, 8, rng.nextInt (8), 0.45f);
+            else euclid (p.rim, 5, 16, rng.nextInt (16), 0.4f);
+            for (int i = 0; i < 32; ++i) if (p.snare[(size_t) i] >= 0.9f) p.rim[(size_t) i] = 0;
+        }
+
+        // chaos: polyrhythmic hats, displaced kicks, random hits
+        if (chaos > 0.0f)
+        {
+            if (rng.nextFloat() < chaos * 0.7f)
+            {
+                const int periods[] = { 3, 5, 6, 7 };
+                const int per = periods[rng.nextInt (4)];
+                p.hat.fill (0.0f);
+                for (int i = 0; i < 32; i += per) p.hat[(size_t) i] = 0.55f + 0.3f * rng.nextFloat();
+            }
+            for (int i = 1; i < 32; ++i)
+            {
+                if (p.kick[(size_t) i] > 0 && i % 16 != 0 && rng.nextFloat() < chaos * 0.4f)
+                {
+                    const int ni = std::clamp (i + (rng.nextBool() ? 1 : -1), 1, 31);
+                    std::swap (p.kick[(size_t) i], p.kick[(size_t) ni]);
+                }
+                if (rng.nextFloat() < chaos * 0.12f) p.rim[(size_t) i] = 0.3f + 0.6f * rng.nextFloat();
+                if (rng.nextFloat() < chaos * 0.06f) p.snare[(size_t) i] = std::max (p.snare[(size_t) i], 0.2f + 0.4f * rng.nextFloat());
             }
         }
         return p;
@@ -210,10 +356,123 @@ namespace
                 clear (bar.hat, 12, 15);
                 bar.open[(size_t) (o + 14)] = 0.75f;
                 break;
-            default: // rim accents
+            case 3: // rim accents
                 bar.rim[(size_t) (o + 13)] = 0.8f;
                 bar.rim[(size_t) (o + 15)] = 0.9f;
                 break;
+            default: // full drop on the last beat
+                clear (bar.kick, 12, 15);
+                clear (bar.hat, 12, 15);
+                clear (bar.snare, 13, 15);
+                break;
+        }
+    }
+
+    struct GrooveTemplate
+    {
+        juce::String name;
+        float swing = 0.5f;
+        std::array<float, 16> kickMs {}, snareMs {}, hatMs {};
+    };
+
+    GrooveTemplate makeGroove (Groove g, float kitSwing, juce::Random& rng)
+    {
+        GrooveTemplate t;
+        switch (g)
+        {
+            case Groove::straight: t.name = "Straight"; t.swing = 0.5f; break;
+            case Groove::lazy:
+                t.name = "Lazy";
+                t.swing = 0.54f;
+                t.snareMs.fill (10.0f + 8.0f * rng.nextFloat());
+                t.hatMs.fill (3.0f + 3.0f * rng.nextFloat());
+                break;
+            case Groove::drunk:
+                t.name = "Drunk";
+                t.swing = 0.55f + 0.03f * rng.nextFloat();
+                for (int i = 0; i < 16; ++i)
+                {
+                    t.kickMs[(size_t) i] = (rng.nextFloat() - 0.5f) * 14.0f;
+                    t.snareMs[(size_t) i] = 5.0f + 14.0f * rng.nextFloat();
+                    t.hatMs[(size_t) i] = (rng.nextFloat() - 0.4f) * 24.0f;
+                }
+                t.kickMs[0] = 0;
+                break;
+            case Groove::swing:
+            case Groove::autoPick:
+            case Groove::numGrooves:
+            default:
+                t.name = "Swing";
+                t.swing = kitSwing;
+                break;
+        }
+        return t;
+    }
+
+    //==========================================================================
+    // Offline effects
+    void tapeStop (juce::AudioBuffer<float>& b, int start, int len)
+    {
+        const int n = b.getNumSamples();
+        if (start < 0 || len <= 0 || start >= n) return;
+        len = std::min (len, n - start);
+        juce::AudioBuffer<float> copy (b.getNumChannels(), len + 4);
+        copy.clear();
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+            copy.copyFrom (ch, 0, b, ch, start, len);
+        const double L = len;
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+        {
+            const float* src = copy.getReadPointer (ch);
+            float* dst = b.getWritePointer (ch, start);
+            for (int i = 0; i < len; ++i)
+            {
+                const double pos = i - (double) i * i / (2.0 * L);   // rate falls linearly to zero
+                const float fade = 1.0f - std::pow ((float) i / (float) len, 3.0f);
+                dst[i] = hermite (src, len, pos) * fade;
+            }
+        }
+    }
+
+    void crush (juce::AudioBuffer<float>& b, float amount)
+    {
+        if (amount <= 0.001f) return;
+        const float bits = 16.0f - amount * 12.0f;
+        const float steps = std::pow (2.0f, bits - 1.0f);
+        const int hold = 1 + (int) std::round (amount * amount * 15.0f);
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+        {
+            float* d = b.getWritePointer (ch);
+            float held = 0;
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                if (i % hold == 0) held = std::round (d[i] * steps) / steps;
+                d[i] = held;
+            }
+        }
+    }
+
+    void wobble (juce::AudioBuffer<float>& b, float amount, double sr, juce::Random& rng)
+    {
+        if (amount <= 0.001f) return;
+        juce::AudioBuffer<float> copy (b);
+        const int n = b.getNumSamples();
+        const double depth = amount * 0.010 * sr, flutter = amount * 0.0004 * sr;
+        const double wowHz = 0.4 + 0.5 * rng.nextDouble(), flHz = 5.0 + 2.0 * rng.nextDouble();
+        const double base = depth + flutter + 4;
+        const double phase = rng.nextDouble() * 6.28;
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+        {
+            const float* src = copy.getReadPointer (ch);
+            float* dst = b.getWritePointer (ch);
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = i / sr;
+                const double d = base + depth * std::sin (6.2831853 * wowHz * t + phase) + flutter * std::sin (6.2831853 * flHz * t);
+                double pos = i - d;
+                if (pos < 0) pos += n;   // the beat loops, so wrap
+                dst[i] = hermite (src, n, pos);
+            }
         }
     }
 }
@@ -226,16 +485,19 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     auto params = paramsIn;
     auto r = std::make_unique<Render>();
-    juce::Random rng ((juce::int64) params.seed * 7919 + 17);
+    juce::Random rng ((juce::int64) params.seed * 7919 + 17);            // sample arrangement
+    juce::Random drng ((juce::int64) params.drumSeed * 104729 + 3);      // drums
+    juce::Random frng ((juce::int64) params.seed * 2654435761u + 99);    // lab effects
 
     const double sr = a.sampleRate;
     const int numBeats = (int) a.beats.size();
     const int nBars = a.numBars();
+    const auto& lab = params.lab;
 
     r->sampleRate = sr;
     r->params = params;
     r->sampleName = a.name;
-    r->kit = params.kit > 0 ? juce::jlimit (1, DrumKit::numKits(), params.kit) : 1 + rng.nextInt (DrumKit::numKits());
+    r->kit = params.kit > 0 ? juce::jlimit (1, DrumKit::numKits(), params.kit) : 1 + drng.nextInt (DrumKit::numKits());
 
     // tempo: the detected one, or the requested one in the closest octave (varispeed)
     double bpm = a.bpm;
@@ -271,8 +533,11 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     else
     {
         const float x = rng.nextFloat();
-        structure = x < 0.35f ? "ABAC" : (x < 0.55f ? "AABA" : (x < 0.75f ? "ABAB" : "ABCA"));
+        structure = x < 0.3f ? "ABAC" : (x < 0.48f ? "AABA" : (x < 0.64f ? "ABAB" : (x < 0.82f ? "ABCA" : (x < 0.92f ? "AABB" : "ABCD"))));
+        if (totalBars == 16 && rng.nextFloat() < 0.5f)
+            structure = structure.substring (0, 2);
     }
+    r->structure = structure;
     const int numSections = structure.length();
     const int secBars = std::max (1, totalBars / numSections);
 
@@ -334,12 +599,18 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
             }
             drum /= (float) (last - first + 1);
 
+            // novelty: penalise the parts of the sample that recent generations already used
+            float used = 0;
+            for (int ab : params.avoidBars)
+                if (s < ab + L && ab < s + L) used += 1.0f;
+
             Segment seg;
             seg.startBar = s;
             seg.chroma = c;
             seg.score = 0.45f * 0.5f * (seamA + seamB)
                       + 0.25f * std::min (e, 1.4f) / 1.4f
-                      + (drumsOn ? 0.30f * (1.0f - std::min (drum, 1.0f)) : 0.15f);
+                      + (drumsOn ? 0.30f * (1.0f - std::min (drum, 1.0f)) : 0.15f)
+                      - 0.22f * std::min (used, 2.0f);
             segs.push_back (seg);
         }
     }
@@ -352,10 +623,10 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     {
         std::vector<std::pair<int, float>> items;
         for (int i = 0; i < (int) segs.size(); ++i) items.push_back ({ i, segs[(size_t) i].score });
-        letterSeg['A'] = weightedPick (items, 6, rng);
+        letterSeg['A'] = weightedPick (items, 8, rng);
 
         std::vector<int> used { letterSeg['A'] };
-        for (char letter : { 'B', 'C' })
+        for (char letter : { 'B', 'C', 'D' })
         {
             if (! structure.containsChar (letter)) continue;
             items.clear();
@@ -370,24 +641,26 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                 }
                 if (ok) items.push_back ({ i, segs[(size_t) i].score + (letter == 'B' ? 0.6f : 0.4f) * minDist });
             }
-            const int pick = weightedPick (items, 6, rng);
+            const int pick = weightedPick (items, 8, rng);
             letterSeg[letter] = pick >= 0 ? pick : used.back();
             used.push_back (letterSeg[letter]);
         }
     }
+    for (auto& [letter, si] : letterSeg)
+        r->usedSegmentBars.push_back (segs[(size_t) si].startBar);
 
     if (shouldExit && shouldExit()) return {};
 
     //==========================================================================
-    // loop slot patterns (half-beat source indices) per letter
-    std::map<char, std::vector<int>> loops;
+    // loop slot patterns per letter
+    std::map<char, std::vector<Slot>> loops;
     for (auto& [letter, segIndex] : letterSeg)
     {
         const int startBar = segs[(size_t) segIndex].startBar;
         const int base = a.barBeat[(size_t) startBar] * 2;
         const int n = 8 * L;
-        std::vector<int> slots ((size_t) n);
-        for (int i = 0; i < n; ++i) slots[(size_t) i] = base + i;
+        std::vector<Slot> slots ((size_t) n);
+        for (int i = 0; i < n; ++i) slots[(size_t) i].hb = base + i;
 
         if (params.mode == Mode::chops)
         {
@@ -399,10 +672,8 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                 const int b = 1 + rng.nextInt (beatsInLoop - 1);
                 switch (type)
                 {
-                    case 0: // half-beat stutter
-                        slots[(size_t) (2 * b + 1)] = slots[(size_t) (2 * b)];
-                        break;
-                    case 1: // swap two beats
+                    case 0: slots[(size_t) (2 * b + 1)].hb = slots[(size_t) (2 * b)].hb; break;   // half-beat stutter
+                    case 1:
                     {
                         const int b2 = 1 + rng.nextInt (beatsInLoop - 1);
                         std::swap (slots[(size_t) (2 * b)], slots[(size_t) (2 * b2)]);
@@ -411,7 +682,7 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                     }
                     case 2: // borrow a similar-sounding beat from nearby
                     {
-                        const int srcBeat = slots[(size_t) (2 * b)] / 2;
+                        const int srcBeat = slots[(size_t) (2 * b)].hb / 2;
                         int best = -1;
                         float bestSim = -1;
                         for (int c = srcBeat - 16; c <= srcBeat + 16; ++c)
@@ -422,27 +693,34 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                         }
                         if (best >= 0)
                         {
-                            slots[(size_t) (2 * b)] = best * 2;
-                            slots[(size_t) (2 * b + 1)] = best * 2 + 1;
+                            slots[(size_t) (2 * b)].hb = best * 2;
+                            slots[(size_t) (2 * b + 1)].hb = best * 2 + 1;
                         }
                         break;
                     }
-                    default: // repeat the previous beat
+                    default:
                         slots[(size_t) (2 * b)] = slots[(size_t) (2 * b - 2)];
                         slots[(size_t) (2 * b + 1)] = slots[(size_t) (2 * b - 1)];
                         break;
                 }
             }
         }
-        for (auto& s : slots) s = juce::jlimit (0, maxHb, s);
+
+        // lab effects belong to the loop, so they repeat musically every time the loop comes round
+        if (lab.isActive())
+            for (int b = 0; b < 4 * L; ++b)
+                maybeFxBeat (&slots[(size_t) (2 * b)], lab, frng, 1.0f);
+
+        for (auto& s : slots) s.hb = juce::jlimit (0, maxHb, s.hb);
         loops[letter] = slots;
     }
 
     //==========================================================================
     // timeline
     const int totalSlots = totalBars * 8;
-    std::vector<int> timeline ((size_t) totalSlots, -1);
-    std::vector<int> fillForBar ((size_t) totalBars, -1);
+    std::vector<Slot> timeline ((size_t) totalSlots);
+    std::vector<bool> variationBar ((size_t) totalBars, false);
+    std::vector<std::pair<int, int>> tapeStops;   // start, length in samples
 
     for (int si = 0; si < numSections; ++si)
     {
@@ -466,16 +744,28 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                 const float x = rng.nextFloat();
                 if (x < 0.30f)      { t[6] = t[4]; t[7] = t[5]; }
                 else if (x < 0.50f) { t[5] = t[4]; t[6] = t[4]; t[7] = t[4]; }
-                else if (x < 0.65f) { t[6] = -1; t[7] = -1; }
-                fillForBar[(size_t) g] = rng.nextInt (4);
+                else if (x < 0.65f) { t[6].hb = -1; t[7].hb = -1; }
+                variationBar[(size_t) g] = true;
+
+                if (lab.isActive() && t[6].hb >= 0)
+                    maybeFxBeat (t + 6, lab, frng, 1.6f);
+
+                if (lab.tapeStop > 0 && frng.nextFloat() < lab.tapeStop * (lastOfSection ? 0.9f : 0.35f))
+                {
+                    const int beatsLen = (lab.tapeStop > 0.6f && frng.nextBool()) ? 2 : 1;
+                    tapeStops.push_back ({ (int) std::lround ((g * 4 + 4 - beatsLen) * spb), (int) std::lround (beatsLen * spb) });
+                }
             }
         }
     }
+
+    for (auto& s : timeline) if (s.fx != fxNone) ++r->numFxSlots;
 
     //==========================================================================
     // render the sample part
     const int outLen = (int) std::lround (totalBars * 4 * spb);
     auto slotStart = [&] (int i) { return (int) std::lround (i * slotLen); };
+    auto wrap = [outLen] (int i) { return ((i % outLen) + outLen) % outLen; };
 
     juce::AudioBuffer<float> sample (2, outLen);
     sample.clear();
@@ -483,20 +773,76 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         const int srcLen = a.audio.getNumSamples();
         const int fadeIn = std::max (1, (int) (0.0015 * sr));
         const int tail = std::max (1, (int) (0.008 * sr));
+        const int grainLen = std::max (64, (int) (0.045 * sr));
 
         for (int i = 0; i < totalSlots; ++i)
         {
-            const int h = timeline[(size_t) i];
-            if (h < 0) continue;
-            const bool prevCont = i > 0 && timeline[(size_t) i - 1] >= 0 && timeline[(size_t) i - 1] + 1 == h;
-            const bool nextCont = i + 1 < totalSlots && timeline[(size_t) i + 1] == h + 1;
+            const auto& slot = timeline[(size_t) i];
+            if (slot.hb < 0) continue;
+            const bool prevCont = i > 0 && continuous (timeline[(size_t) i - 1], slot);
+            const bool nextCont = i + 1 < totalSlots && continuous (slot, timeline[(size_t) i + 1]);
             const int start = slotStart (i);
             const int len = slotStart (i + 1) - start;
-            const double s0 = srcPos (h), s1 = srcPos (h + 1);
-            const double rate = juce::jlimit (0.5, 2.0, (s1 - s0) / std::max (1, len));
-            const int fin = prevCont ? 0 : fadeIn;
-            const int fout = nextCont ? 0 : tail;
+            const double s0 = srcPos (slot.hb), s1 = srcPos (slot.hb + 1);
+            double rate = juce::jlimit (0.5, 2.0, (s1 - s0) / std::max (1, len));
 
+            if (slot.fx & fxPitch) rate *= slot.pitch;
+            const bool rev = (slot.fx & fxReverse) != 0;
+            const double readStart = rev ? s1 : s0;
+            const double dir = rev ? -1.0 : 1.0;
+
+            if (slot.fx & fxGrain)
+            {
+                // a smeared cloud of short grains from around the slice
+                const int hopLen = grainLen / 3;
+                for (int gpos = -grainLen / 2; gpos < len; gpos += hopLen)
+                {
+                    const double off = frng.nextDouble() * (s1 - s0) * 0.6;
+                    const double gRate = rate * (1.0 + (frng.nextDouble() - 0.5) * 0.06) * (frng.nextFloat() < 0.15f ? 0.5 : 1.0);
+                    const double from = rev ? s1 - off : s0 + off;
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        const float* src = a.audio.getReadPointer (ch);
+                        float* dst = sample.getWritePointer (ch);
+                        for (int n = 0; n < grainLen; ++n)
+                        {
+                            const int o = start + gpos + n;
+                            if (o < start || o >= start + len + tail) continue;
+                            dst[wrap (o)] += 0.55f * hann ((float) n / (float) grainLen) * hermite (src, srcLen, from + dir * n * gRate);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (slot.fx & fxStutter)
+            {
+                const int div = std::max (1, slot.div);
+                const int sub = std::max (16, len / div);
+                const int fo = std::max (1, std::min (sub / 4, tail));
+                for (int k = 0; k < div; ++k)
+                {
+                    const float gain = 1.0f - 0.06f * (float) k;
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        const float* src = a.audio.getReadPointer (ch);
+                        float* dst = sample.getWritePointer (ch);
+                        const int segOut = start + k * sub;
+                        for (int n = 0; n < sub; ++n)
+                        {
+                            float g = gain;
+                            if (n < fadeIn) g *= (float) n / (float) fadeIn;
+                            if (n >= sub - fo) g *= (float) (sub - n) / (float) fo;
+                            dst[wrap (segOut + n)] += g * hermite (src, srcLen, readStart + dir * n * rate);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // plain, reversed and/or pitched slice
+            const int fin = (slot.fx == fxNone && prevCont) ? 0 : fadeIn;
+            const int fout = (slot.fx == fxNone && nextCont) ? 0 : tail;
             for (int ch = 0; ch < 2; ++ch)
             {
                 const float* src = a.audio.getReadPointer (ch);
@@ -504,15 +850,18 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                 for (int n = 0; n < len + fout; ++n)
                 {
                     float g = 1.0f;
-                    if (n < fin) g = 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) n / (float) fin);
+                    if (n < fin) g *= 0.5f - 0.5f * std::cos (juce::MathConstants<float>::pi * (float) n / (float) fin);
                     if (n >= len) g *= 0.5f + 0.5f * std::cos (juce::MathConstants<float>::pi * (float) (n - len) / (float) fout);
-                    dst[(start + n) % outLen] += g * hermite (src, srcLen, s0 + n * rate);
+                    dst[wrap (start + n)] += g * hermite (src, srcLen, readStart + dir * n * rate);
                 }
             }
         }
     }
 
     if (shouldExit && shouldExit()) return {};
+
+    wobble (sample, lab.wobble, sr, frng);
+    crush (sample, lab.crush);
 
     //==========================================================================
     // drums
@@ -523,19 +872,30 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
     if (drumsOn)
     {
         DrumKit kit (r->kit, sr);
-        const float swing = params.swing >= 50 ? (float) params.swing / 100.0f : kit.defaultSwing();
-        const double stepLen = spb / 4.0;
 
-        const int baseHatStyle = rng.nextInt (4);
+        Groove gtype = params.groove;
+        if (gtype == Groove::autoPick || gtype == Groove::numGrooves)
+        {
+            const float x = drng.nextFloat();
+            gtype = x < 0.2f ? Groove::straight : (x < 0.55f ? Groove::swing : (x < 0.8f ? Groove::lazy : Groove::drunk));
+        }
+        auto groove = makeGroove (gtype, kit.defaultSwing(), drng);
+        if (params.swing >= 50) groove.swing = (float) params.swing / 100.0f;
+        r->grooveName = groove.name;
+
+        const double stepLen = spb / 4.0;
+        const double msToSamples = sr / 1000.0;
+
+        const int baseHatStyle = drng.nextInt (8);
         std::map<char, DrumPattern> patterns;
         for (auto& sec : r->sections)
         {
             if (patterns.count (sec.letter)) continue;
             int hatStyle = baseHatStyle;
             bool halfTime = false;
-            if (sec.letter != 'A' && rng.nextFloat() < 0.5f) hatStyle = rng.nextInt (4);
-            if (sec.letter == 'C' && rng.nextFloat() < 0.25f) halfTime = true;
-            patterns[sec.letter] = makePattern (params.drums, hatStyle, halfTime, rng);
+            if (sec.letter != 'A' && drng.nextFloat() < 0.5f) hatStyle = drng.nextInt (8);
+            if ((sec.letter == 'C' || sec.letter == 'D') && drng.nextFloat() < 0.25f) halfTime = true;
+            patterns[sec.letter] = makePattern (params.drums, hatStyle, halfTime, lab.drumChaos, drng);
         }
 
         std::vector<DrumHit> hits;
@@ -546,33 +906,39 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
                 const int g = sec.startBar + j;
                 DrumPattern p = patterns[sec.letter];
                 const int pb = j % 2;
-                if (fillForBar[(size_t) g] >= 0)
-                    applyFill (p, pb, fillForBar[(size_t) g]);
+                if (variationBar[(size_t) g])
+                    applyFill (p, pb, drng.nextInt (lab.drumChaos > 0.3f ? 5 : 4));
+
+                // section entry: drop the drums for the first beat now and then
+                const bool dropIn = j == 0 && sec.startBar > 0 && drng.nextFloat() < 0.15f;
 
                 for (int step = 0; step < 16; ++step)
                 {
+                    if (dropIn && step < 4) continue;
                     double t = (g * 16 + step) * stepLen;
-                    if (step % 2 == 1) t += (2.0 * swing - 1.0) * stepLen;
+                    if (step % 2 == 1) t += (2.0 * groove.swing - 1.0) * stepLen;
                     const size_t idx = (size_t) (pb * 16 + step);
 
-                    auto add = [&] (int voice, float vel, double jitterMs)
+                    auto add = [&] (int voice, float vel, float grooveMs, double jitterMs)
                     {
                         if (vel <= 0) return;
-                        const double jitter = jitterMs > 0 ? (rng.nextDouble() - 0.5) * 2.0 * jitterMs * 0.001 * sr : 0.0;
-                        const float v = juce::jlimit (0.05f, 1.2f, vel * (1.0f + (rng.nextFloat() - 0.5f) * 0.1f));
-                        hits.push_back ({ std::max (0.0, t + jitter), voice, v });
+                        const double jitter = jitterMs > 0 ? (drng.nextDouble() - 0.5) * 2.0 * jitterMs * msToSamples : 0.0;
+                        const float v = juce::jlimit (0.05f, 1.2f, vel * (1.0f + (drng.nextFloat() - 0.5f) * 0.1f));
+                        const double when = std::max (0.0, t + grooveMs * msToSamples + jitter);
+                        hits.push_back ({ when, voice, v });
+                        if (voice == kick) kickTimes.push_back (when);
                     };
-                    add (kick, p.kick[idx], 0);
-                    add (snare, p.snare[idx], 0.8);
-                    add (hatClosed, p.hat[idx], 1.5);
-                    add (hatOpen, p.open[idx], 1.0);
-                    add (rim, p.rim[idx], 0.5);
-                    if (p.kick[idx] > 0) kickTimes.push_back (t);
+                    add (kick, p.kick[idx], groove.kickMs[(size_t) step], 0);
+                    add (snare, p.snare[idx], groove.snareMs[(size_t) step], 0.8);
+                    add (hatClosed, p.hat[idx], groove.hatMs[(size_t) step], 1.5);
+                    add (hatOpen, p.open[idx], groove.hatMs[(size_t) step], 1.0);
+                    add (rim, p.rim[idx], groove.snareMs[(size_t) step] * 0.5f, 0.5);
                 }
             }
         }
         std::sort (hits.begin(), hits.end(), [] (auto& x, auto& y) { return x.time < y.time; });
         kit.render (hits, drums);
+        for (auto& h : hits) r->drumEvents.push_back ({ h.time, h.voice, h.velocity });
     }
 
     //==========================================================================
@@ -607,34 +973,47 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         }
     }
 
+    // tape stops hit the whole beat, so the stems still add up
+    for (auto& [start, len] : tapeStops)
+    {
+        tapeStop (sample, start, len);
+        tapeStop (drums, start, len);
+    }
+
     //==========================================================================
     // mix
     const float sampleGain = 0.75f, drumGain = 0.85f;
-    r->beat.setSize (2, outLen);
     r->noDrums.setSize (2, outLen);
+    r->drums.setSize (2, outLen);
+    r->beat.setSize (2, outLen);
     for (int ch = 0; ch < 2; ++ch)
     {
         r->noDrums.copyFrom (ch, 0, sample, ch, 0, outLen);
         r->noDrums.applyGain (ch, 0, outLen, sampleGain);
-        r->beat.copyFrom (ch, 0, r->noDrums, ch, 0, outLen);
-        r->beat.addFrom (ch, 0, drums, ch, 0, outLen, drumGain);
+        r->drums.copyFrom (ch, 0, drums, ch, 0, outLen);
+        r->drums.applyGain (ch, 0, outLen, drumGain);
     }
 
     if (! params.stereo)
-        for (auto* b : { &r->beat, &r->noDrums })
+        for (auto* b : { &r->noDrums, &r->drums })
         {
             b->addFrom (0, 0, *b, 1, 0, outLen);
             b->applyGain (0, 0, outLen, 0.5f);
             b->copyFrom (1, 0, *b, 0, 0, outLen);
         }
 
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        r->beat.copyFrom (ch, 0, r->noDrums, ch, 0, outLen);
+        r->beat.addFrom (ch, 0, r->drums, ch, 0, outLen);
+    }
+
     const float peak = std::max (r->beat.getMagnitude (0, outLen), 1.0e-6f);
     const float g = std::min (4.0f, 0.89f / peak);
-    r->beat.applyGain (g);
-    r->noDrums.applyGain (g);
+    for (auto* b : { &r->beat, &r->noDrums, &r->drums }) b->applyGain (g);
 
     //==========================================================================
-    // chops: merge continuous half-beat slots (within a bar) into chops
+    // chops: merge continuous plain half-beat slots (within a bar) into chops
     std::map<std::pair<int, int>, int> chopIndex;
     for (int bar = 0; bar < totalBars; ++bar)
     {
@@ -642,10 +1021,10 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         while (k < 8)
         {
             const int i0 = bar * 8 + k;
-            const int h0 = timeline[(size_t) i0];
+            const int h0 = timeline[(size_t) i0].hb;
             if (h0 < 0) { ++k; continue; }
             int n = 1;
-            while (k + n < 8 && timeline[(size_t) (i0 + n)] == h0 + n) ++n;
+            while (k + n < 8 && continuous (timeline[(size_t) (i0 + n - 1)], timeline[(size_t) (i0 + n)])) ++n;
 
             const auto key = std::make_pair (h0, n);
             auto it = chopIndex.find (key);
