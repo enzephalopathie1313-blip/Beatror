@@ -1,0 +1,287 @@
+#include "WaveformView.h"
+
+void Peaks::compute (const juce::AudioBuffer<float>& b, int numColumns, const void* newKey)
+{
+    if (key == newKey && width == numColumns) return;
+    key = newKey;
+    width = numColumns;
+    lo.assign ((size_t) std::max (0, numColumns), 0.0f);
+    hi.assign ((size_t) std::max (0, numColumns), 0.0f);
+    const int len = b.getNumSamples();
+    if (numColumns <= 0 || len <= 0) return;
+
+    const int chans = std::min (2, b.getNumChannels());
+    for (int x = 0; x < numColumns; ++x)
+    {
+        const int s0 = (int) ((juce::int64) x * len / numColumns);
+        const int s1 = std::max (s0 + 1, (int) ((juce::int64) (x + 1) * len / numColumns));
+        float mn = 0, mx = 0;
+        const int stride = std::max (1, (s1 - s0) / 512);
+        for (int s = s0; s < s1 && s < len; s += stride)
+        {
+            float v = 0;
+            for (int ch = 0; ch < chans; ++ch) v += b.getSample (ch, s);
+            v /= (float) chans;
+            mn = std::min (mn, v);
+            mx = std::max (mx, v);
+        }
+        lo[(size_t) x] = mn;
+        hi[(size_t) x] = mx;
+    }
+}
+
+static void drawPill (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour fill, juce::Colour textCol, const juce::String& t)
+{
+    g.setColour (fill);
+    g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+    g.setColour (textCol);
+    g.setFont (theme::font (12.0f, true));
+    g.drawText (t, r, juce::Justification::centred);
+}
+
+static void drawColumns (juce::Graphics& g, const Peaks& p, juce::Rectangle<int> area, int x0, int x1, juce::Colour c)
+{
+    const float mid = (float) area.getCentreY();
+    const float scale = (float) area.getHeight() * 0.48f;
+    g.setColour (c);
+    for (int x = std::max (0, x0); x < std::min (x1, (int) p.hi.size()); ++x)
+    {
+        const float top = mid - p.hi[(size_t) x] * scale, bot = mid - p.lo[(size_t) x] * scale;
+        g.fillRect ((float) (area.getX() + x), top, 1.0f, std::max (1.0f, bot - top));
+    }
+}
+
+//==============================================================================
+void WaveformView::setSource (std::shared_ptr<const bf::Analysis> a) { analysis = a; repaint(); }
+
+void WaveformView::setRender (std::shared_ptr<const bf::Render> r, bf::Stem s)
+{
+    render = r;
+    stem = s == bf::Stem::chopsMidi ? bf::Stem::chops : s;
+    repaint();
+}
+
+void WaveformView::setPlayhead (double pos)
+{
+    if (std::abs (pos - playhead) < 1.0) return;
+    playhead = pos;
+    repaint();
+}
+
+void WaveformView::setBusyText (const juce::String& t)
+{
+    if (t == busyText) return;
+    busyText = t;
+    repaint();
+}
+
+const juce::AudioBuffer<float>* WaveformView::currentBuffer() const
+{
+    if (render != nullptr)
+        return stem == bf::Stem::noDrums ? &render->noDrums : (stem == bf::Stem::chops ? &render->chops : &render->beat);
+    if (analysis != nullptr)
+        return &analysis->audio;
+    return nullptr;
+}
+
+void WaveformView::paint (juce::Graphics& g)
+{
+    auto bounds = getLocalBounds();
+    g.setColour (theme::panel);
+    g.fillRoundedRectangle (bounds.toFloat(), 8.0f);
+
+    auto area = bounds.reduced (2, 2);
+    const auto* buf = currentBuffer();
+
+    if (buf == nullptr)
+    {
+        g.setColour (theme::dim);
+        g.setFont (theme::font (16.0f));
+        g.drawText (busyText.isNotEmpty() ? busyText : "Drop a sample here or click \"Load sample\"", area, juce::Justification::centred);
+        g.setColour (theme::outline);
+        g.drawRoundedRectangle (bounds.toFloat().reduced (0.5f), 8.0f, 1.0f);
+        return;
+    }
+
+    const int w = area.getWidth();
+    peaks.compute (*buf, w, buf);
+    const double len = buf->getNumSamples();
+    auto xOf = [&] (double s) { return (int) std::round (s / len * w); };
+
+    juce::Graphics::ScopedSaveState save (g);
+    g.reduceClipRegion (area);
+
+    if (render != nullptr && stem != bf::Stem::chops)
+    {
+        const double spBar = render->samplesPerBar();
+        for (auto& sec : render->sections)
+        {
+            const int x0 = xOf (sec.startBar * spBar), x1 = xOf ((sec.startBar + sec.numBars) * spBar);
+            const auto c = theme::sectionColour (sec.letter);
+            g.setColour (c.withAlpha (0.07f));
+            g.fillRect (area.getX() + x0, area.getY(), x1 - x0, area.getHeight());
+            drawColumns (g, peaks, area.reduced (0, 22).withTrimmedBottom (-12), x0, x1, c);
+        }
+        g.setColour (juce::Colours::white.withAlpha (0.05f));
+        for (int b = 1; b < render->numBars; ++b)
+            g.fillRect ((float) (area.getX() + xOf (b * spBar)), (float) area.getY() + 26, 1.0f, (float) area.getHeight() - 26);
+        for (auto& sec : render->sections)
+        {
+            const int x0 = xOf (sec.startBar * spBar);
+            if (sec.startBar > 0)
+            {
+                g.setColour (theme::bg.withAlpha (0.9f));
+                g.fillRect (area.getX() + x0 - 1, area.getY(), 2, area.getHeight());
+            }
+            drawPill (g, { (float) (area.getX() + x0 + 6), (float) area.getY() + 6, 84.0f, 18.0f },
+                      theme::sectionColour (sec.letter), theme::bg,
+                      juce::String::charToString ((juce::juce_wchar) sec.letter) + "  bar " + juce::String (sec.startBar + 1));
+        }
+    }
+    else if (render != nullptr)
+    {
+        // chops file: alternate shades, numbered
+        const auto& offs = render->chopFileOffsets;
+        for (size_t i = 0; i < offs.size(); ++i)
+        {
+            const int x0 = xOf (offs[i]);
+            const int x1 = i + 1 < offs.size() ? xOf (offs[i + 1]) : w;
+            const auto c = (i % 2 == 0) ? theme::accent2 : theme::accent2.brighter (0.5f);
+            g.setColour (c.withAlpha (i % 2 == 0 ? 0.06f : 0.02f));
+            g.fillRect (area.getX() + x0, area.getY(), x1 - x0, area.getHeight());
+            drawColumns (g, peaks, area.reduced (0, 22).withTrimmedBottom (-12), x0, x1, c);
+            g.setColour (theme::bg);
+            g.fillRect (area.getX() + x0, area.getY(), 1, area.getHeight());
+            if (x1 - x0 > 18)
+            {
+                g.setColour (theme::dim);
+                g.setFont (theme::font (11.0f, true));
+                g.drawText (juce::String ((int) i + 1), area.getX() + x0 + 4, area.getY() + 6, 30, 14, juce::Justification::left);
+            }
+        }
+    }
+    else
+    {
+        drawColumns (g, peaks, area.reduced (0, 22).withTrimmedBottom (-12), 0, w, theme::accent2.withAlpha (0.8f));
+        if (analysis != nullptr)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.06f));
+            for (int b = 0; b < analysis->numBars(); ++b)
+            {
+                const int x = xOf (analysis->beats[(size_t) analysis->barBeat[(size_t) b]]);
+                g.fillRect ((float) (area.getX() + x), (float) area.getY() + 26, 1.0f, (float) area.getHeight() - 26);
+            }
+        }
+    }
+
+    // stem label
+    juce::String label = render == nullptr ? "SAMPLE" : bf::stemLabel (stem).toUpperCase();
+    if (render == nullptr && analysis != nullptr)
+        label << "  " << juce::String (analysis->bpm, 1) << " BPM";
+    const float lw = (float) juce::GlyphArrangement::getStringWidthInt (theme::font (12.0f, true), label) + 18.0f;
+    drawPill (g, { (float) area.getRight() - lw - 6, (float) area.getY() + 6, lw, 18.0f }, theme::panel2.brighter (0.2f), theme::text, label);
+
+    // playhead
+    if (render != nullptr)
+    {
+        const float x = (float) area.getX() + (float) (playhead / len * w);
+        g.setColour (theme::text);
+        g.fillRect (x - 0.75f, (float) area.getY(), 1.5f, (float) area.getHeight());
+    }
+
+    if (busyText.isNotEmpty())
+    {
+        g.setColour (theme::bg.withAlpha (0.65f));
+        g.fillRect (area);
+        g.setColour (theme::text);
+        g.setFont (theme::font (17.0f, true));
+        g.drawText (busyText, area, juce::Justification::centred);
+    }
+
+    g.setColour (theme::outline);
+    g.drawRoundedRectangle (bounds.toFloat().reduced (0.5f), 8.0f, 1.0f);
+}
+
+void WaveformView::seekFrom (const juce::MouseEvent& e)
+{
+    const auto* buf = currentBuffer();
+    if (render == nullptr || buf == nullptr || onSeek == nullptr) return;
+    const double frac = juce::jlimit (0.0, 1.0, (e.position.x - 2.0) / (getWidth() - 4.0));
+    onSeek (frac * buf->getNumSamples());
+}
+
+void WaveformView::mouseDown (const juce::MouseEvent& e) { seekFrom (e); }
+void WaveformView::mouseDrag (const juce::MouseEvent& e) { seekFrom (e); }
+
+//==============================================================================
+void OverviewView::setSource (std::shared_ptr<const bf::Analysis> a) { analysis = a; repaint(); }
+
+void OverviewView::setRender (std::shared_ptr<const bf::Render> r, bf::Stem s)
+{
+    render = r;
+    stem = s;
+    chopLetters.clear();
+    if (r != nullptr)
+    {
+        chopLetters.assign (r->chopList.size(), 0);
+        for (auto& u : r->uses)
+        {
+            const int bar = (int) (u.outStart / r->samplesPerBar());
+            for (auto& sec : r->sections)
+                if (bar >= sec.startBar && bar < sec.startBar + sec.numBars && chopLetters[(size_t) u.chop] == 0)
+                    chopLetters[(size_t) u.chop] = sec.letter;
+        }
+    }
+    lastActive = -2;
+    repaint();
+}
+
+int OverviewView::activeChop() const
+{
+    if (render == nullptr) return -1;
+    if (stem == bf::Stem::chops)
+    {
+        for (size_t i = render->chopFileOffsets.size(); i-- > 0;)
+            if (playhead >= render->chopFileOffsets[i]) return (int) i;
+        return -1;
+    }
+    for (auto& u : render->uses)
+        if (playhead >= u.outStart && playhead < u.outStart + u.outLength) return u.chop;
+    return -1;
+}
+
+void OverviewView::setPlayhead (double pos)
+{
+    playhead = pos;
+    const int a = activeChop();
+    if (a != lastActive) { lastActive = a; repaint(); }
+}
+
+void OverviewView::paint (juce::Graphics& g)
+{
+    auto bounds = getLocalBounds();
+    g.setColour (theme::panel);
+    g.fillRoundedRectangle (bounds.toFloat(), 5.0f);
+    if (analysis == nullptr) return;
+
+    auto area = bounds.reduced (2, 2);
+    const int w = area.getWidth();
+    peaks.compute (analysis->audio, w, analysis.get());
+    const double len = analysis->audio.getNumSamples();
+
+    drawColumns (g, peaks, area, 0, w, theme::dim.withAlpha (0.45f));
+
+    if (render != nullptr)
+    {
+        for (size_t i = 0; i < render->chopList.size(); ++i)
+        {
+            const auto& c = render->chopList[i];
+            const int x0 = (int) (c.srcStart / len * w), x1 = std::max (x0 + 1, (int) ((c.srcStart + c.srcLength) / len * w));
+            const auto col = theme::sectionColour (chopLetters.empty() ? 'A' : (chopLetters[i] ? chopLetters[i] : 'A'));
+            const bool active = (int) i == lastActive;
+            g.setColour (col.withAlpha (active ? 0.45f : 0.18f));
+            g.fillRect (area.getX() + x0, area.getY(), x1 - x0, area.getHeight());
+            drawColumns (g, peaks, area, x0, x1, active ? col.brighter (0.3f) : col);
+        }
+    }
+}
