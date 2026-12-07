@@ -9,6 +9,7 @@
 #include "Engine/Separator.h"
 #include "Engine/Taste.h"
 #include "Engine/UserKits.h"
+#include <juce_dsp/juce_dsp.h>
 #include <iostream>
 #include <set>
 #include <iterator>
@@ -421,6 +422,83 @@ static int jitter (const juce::File& in)
     return 0;
 }
 
+/** Checks PITCH: dominant frequency of the no-drums stem against pitch 0, in TAPE and KEY mode. */
+static int pitchTest (const juce::File& in)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    juce::String error;
+    auto a = loadAndAnalyse (in, fm, 44100.0, 70.0, {}, error);
+    if (a == nullptr) { std::cerr << error << "\n"; return 1; }
+
+    // averaged magnitude spectrum on a log-frequency axis (10-cent bins, 60 Hz .. 4 kHz)
+    auto logSpectrum = [] (const juce::AudioBuffer<float>& b, double sr)
+    {
+        constexpr int order = 14, size = 1 << order;
+        juce::dsp::FFT fft (order);
+        std::vector<float> acc (size / 2, 0.0f), buf (2 * size);
+        for (int start = size; start + size < b.getNumSamples(); start += size / 2)
+        {
+            std::fill (buf.begin(), buf.end(), 0.0f);
+            for (int i = 0; i < size; ++i)
+                buf[(size_t) i] = (b.getSample (0, start + i) + b.getSample (1, start + i)) * (0.5f - 0.5f * std::cos (6.2831853f * i / size));
+            fft.performFrequencyOnlyForwardTransform (buf.data());
+            for (int k = 0; k < size / 2; ++k) acc[(size_t) k] += buf[(size_t) k];
+        }
+        const int bins = (int) (1200.0 * std::log2 (4000.0 / 60.0) / 10.0);
+        std::vector<double> out ((size_t) bins);
+        for (int q = 0; q < bins; ++q)
+        {
+            const double f = 60.0 * std::pow (2.0, q * 10.0 / 1200.0);
+            const double k = f * size / sr;
+            const int k0 = (int) k;
+            const double fr = k - k0;
+            out[(size_t) q] = std::log1p (acc[(size_t) k0] * (1 - fr) + acc[(size_t) k0 + 1] * fr);
+        }
+        double m = 0;
+        for (auto v : out) m += v;
+        m /= (double) bins;
+        for (auto& v : out) v -= m;
+        return out;
+    };
+    // pitch difference in semitones = shift (in 10-cent bins) with the best correlation
+    auto shiftSt = [] (const std::vector<double>& a, const std::vector<double>& b)
+    {
+        int best = 0;
+        double bestC = -1.0e30;
+        for (int d = -120; d <= 120; ++d)
+        {
+            double c = 0;
+            for (int q = 0; q < (int) a.size(); ++q)
+                if (q + d >= 0 && q + d < (int) b.size()) c += a[(size_t) q] * b[(size_t) (q + d)];
+            if (c > bestC) { bestC = c; best = d; }
+        }
+        return best * 0.1;
+    };
+
+    GenParams p;
+    p.seed = 3; p.drumSeed = 5; p.drums = DrumsMode::none; p.mode = Mode::beat; p.loopBars = 4; p.structure = 7;
+    auto base = generate (*a, p, {}, nullptr, cliKits());
+    const auto s0 = logSpectrum (base->noDrums, base->sampleRate);
+    std::cout << "pitch 0: bpm " << base->bpm << "\n";
+    int bad = 0;
+    for (bool key : { false, true })
+        for (float st : { -3.0f, 2.0f, 5.0f })
+        {
+            auto q = p;
+            q.pitch = st;
+            q.pitchKeepsTempo = key;
+            auto t0 = juce::Time::getMillisecondCounterHiRes();
+            auto r = generate (*a, q, {}, nullptr, cliKits());
+            auto t1 = juce::Time::getMillisecondCounterHiRes();
+            const double got = shiftSt (s0, logSpectrum (r->noDrums, r->sampleRate));
+            std::cout << (key ? "KEY " : "TAPE") << " " << st << " st: measured " << got << " st, bpm " << r->bpm
+                      << ", length " << r->noDrums.getNumSamples() / r->sampleRate << " s, " << (t1 - t0) << " ms\n";
+            if (std::abs (got - st) > 0.35) ++bad;
+        }
+    return bad == 0 ? 0 : 1;
+}
+
 int main (int argc, char* argv[])
 {
     juce::StringArray args;
@@ -454,6 +532,9 @@ int main (int argc, char* argv[])
         return tasteSim (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]),
                          args.size() > 2 ? args[2].getIntValue() : 80,
                          args.size() > 3 ? (float) args[3].getDoubleValue() : 0.6f);
+
+    if (args[0] == "pitch-test" && args.size() >= 2)
+        return pitchTest (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]));
 
     if (args[0] == "jitter" && args.size() >= 2)
         return jitter (juce::File::getCurrentWorkingDirectory().getChildFile (args[1]));

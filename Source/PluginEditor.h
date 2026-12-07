@@ -170,6 +170,9 @@ private:
     juce::TextButton drumsKit { "Kit" }, drumsBreak { "Brk" }, drumsOff { "Off" };
     juce::ComboBox kitBox, bpmBox, loopBox, varBox, secBox, grooveBox, lengthBox, sourceBox;
     juce::TextButton stereoBtn { "St" }, monoBtn { "Mono" };
+    juce::Label pitchLabel { {}, "PITCH" }, pitchValue;
+    juce::Slider pitchSlider;
+    juce::TextButton pitchTape { "Tape" }, pitchKey { "Key" };
 
     std::vector<std::unique_ptr<Knob>> labKnobs;
     juce::TextButton diceBtn { "Dice" }, zeroBtn { "Zero" };

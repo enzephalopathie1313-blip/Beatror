@@ -728,6 +728,40 @@ BeatFlipEditor::BeatFlipEditor (BeatFlipProcessor& p)
     stereoBtn.onClick = [this] { proc.params.stereo = true; paramsEdited(); };
     monoBtn.onClick = [this] { proc.params.stereo = false; paramsEdited(); };
 
+    // pitch of the sample, turned by hand
+    addAndMakeVisible (pitchLabel);
+    pitchLabel.setFont (theme::mono (11.0f, true));
+    pitchLabel.setColour (juce::Label::textColourId, theme::dim);
+    addAndMakeVisible (pitchValue);
+    pitchValue.setFont (theme::mono (12.0f, true));
+    pitchValue.setColour (juce::Label::textColourId, theme::accent);
+    pitchValue.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (pitchSlider);
+    pitchSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    pitchSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    pitchSlider.setRange (-12.0, 12.0, 0.01);
+    pitchSlider.setDoubleClickReturnValue (true, 0.0);
+    pitchSlider.setVelocityBasedMode (false);
+    pitchSlider.setTooltip ("Pitch of the sample in semitones. Drag = whole semitones, hold Shift (or Ctrl) for cents. Double-click = 0.");
+    pitchSlider.onValueChange = [this]
+    {
+        double v = pitchSlider.getValue();
+        if (! juce::ModifierKeys::currentModifiers.isShiftDown() && ! juce::ModifierKeys::currentModifiers.isCtrlDown())
+        {
+            v = std::round (v);
+            if (std::abs (v - pitchSlider.getValue()) > 1.0e-6) { pitchSlider.setValue (v, juce::dontSendNotification); }
+        }
+        proc.params.pitch = (float) v;
+        pitchValue.setText ((v > 0.0049 ? "+" : "") + juce::String (v, std::abs (v - std::round (v)) > 0.005 ? 2 : 0) + " st", juce::dontSendNotification);
+        paramsEdited();
+    };
+    for (auto* b : { &pitchTape, &pitchKey }) addAndMakeVisible (*b);
+    segmented ({ &pitchTape, &pitchKey }, 4);
+    pitchTape.setTooltip ("TAPE: like speeding up a record - pitch and tempo move together (with BPM on AUTO)");
+    pitchKey.setTooltip ("KEY: only the pitch moves, the tempo stays");
+    pitchTape.onClick = [this] { proc.params.pitchKeepsTempo = false; paramsEdited(); };
+    pitchKey.onClick = [this] { proc.params.pitchKeepsTempo = true; paramsEdited(); };
+
     // lab
     {
         const auto names = bf::labNames();
@@ -837,6 +871,10 @@ void BeatFlipEditor::syncControlsFromParams()
     grooveBox.setSelectedId ((int) p.groove + 1, juce::dontSendNotification);
     lengthBox.setSelectedId (p.totalBars == 16 || p.totalBars == 64 ? p.totalBars : 32, juce::dontSendNotification);
     (p.stereo ? stereoBtn : monoBtn).setToggleState (true, juce::dontSendNotification);
+    (p.pitchKeepsTempo ? pitchKey : pitchTape).setToggleState (true, juce::dontSendNotification);
+    pitchSlider.setValue (p.pitch, juce::dontSendNotification);
+    pitchValue.setText ((p.pitch > 0.0049f ? "+" : "") + juce::String (p.pitch, std::abs (p.pitch - std::round (p.pitch)) > 0.005f ? 2 : 0) + " st",
+                        juce::dontSendNotification);
     for (int i = 0; i < (int) labKnobs.size(); ++i)
     {
         labKnobs[(size_t) i]->slider.setValue (std::round (p.lab[i] * 100.0f), juce::dontSendNotification);
@@ -1313,6 +1351,23 @@ void BeatFlipEditor::layout()
         sourceBox.setBounds (group (sourceLabel, 104));
     }
     lengthBox.setBounds (group (lengthLabel, proMode ? 58 : 90));
+    auto placePitch = [this] (juce::Rectangle<int> labelRow, juce::Rectangle<int> sliderRow, juce::Rectangle<int> buttonRow)
+    {
+        pitchLabel.setBounds (labelRow.removeFromLeft (60));
+        pitchValue.setBounds (labelRow);
+        pitchSlider.setBounds (sliderRow);
+        pitchTape.setBounds (buttonRow.removeFromLeft (buttonRow.getWidth() / 2));
+        pitchKey.setBounds (buttonRow);
+    };
+    if (! proMode)
+    {
+        // simple mode: PITCH sits in the engine row
+        auto lr = labels.withWidth (ctrls.getWidth());
+        auto cr = ctrls;
+        auto buttons = cr.removeFromRight (104);
+        cr.removeFromRight (8);
+        placePitch (lr.withWidth (cr.getWidth()), cr, buttons);
+    }
     if (proMode)
     {
         auto out = group (outputLabel, ctrls.getWidth());
@@ -1325,6 +1380,17 @@ void BeatFlipEditor::layout()
     // lab module (PRO only)
     labModule = proMode ? left.removeFromTop (112) : left.withHeight (0);
     auto lm = labModule.reduced (10, 8);
+    if (proMode)
+    {
+        // PRO: PITCH at the left of the LAB module
+        auto pa = lm.removeFromLeft (230).withTrimmedTop (6);
+        auto lr = pa.removeFromTop (18);
+        pa.removeFromTop (4);
+        auto sr = pa.removeFromTop (30);
+        pa.removeFromTop (6);
+        placePitch (lr, sr, pa.removeFromTop (30));
+        lm.removeFromLeft (14);
+    }
     auto labButtons = lm.removeFromRight (80);
     diceBtn.setBounds (labButtons.removeFromTop (lm.getHeight() / 2).reduced (0, 6));
     zeroBtn.setBounds (labButtons.reduced (0, 6));

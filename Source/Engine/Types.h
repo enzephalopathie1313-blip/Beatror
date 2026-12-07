@@ -104,6 +104,8 @@ struct GenParams
     float taste = 0.5f;     // how strongly learned preferences steer the automatic choices
     bool lowCut = true;     // high-pass the sample under the drums
     bool ducking = true;    // duck the sample with the kick
+    float pitch = 0.0f;     // semitones, -12 .. +12, applied to the sample
+    bool pitchKeepsTempo = false;   // false = TAPE (tempo follows the pitch, like a record), true = KEY
     Lab lab;
 
     juce::uint32 seed = 1;        // sample arrangement
@@ -171,6 +173,7 @@ struct Render
     std::vector<int> usedSegmentBars;      // source bars of the section loops
     int numFxSlots = 0;                    // slots changed by the lab
     juce::String sourceName;
+    juce::String pitchMode;                // "", "TAPE" or "KEY"
     bool noKit = false;                    // drums were asked for, but the user has no kit yet               // "Full", "No drums", ...
 
     juce::String sampleName;

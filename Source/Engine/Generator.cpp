@@ -30,6 +30,8 @@ juce::var GenParams::toVar() const
     o->setProperty ("taste", taste);
     o->setProperty ("lowCut", lowCut);
     o->setProperty ("ducking", ducking);
+    o->setProperty ("pitch", pitch);
+    o->setProperty ("pitchKey", pitchKeepsTempo);
     o->setProperty ("seed", (juce::int64) seed);
     o->setProperty ("drumSeed", (juce::int64) drumSeed);
 
@@ -67,6 +69,8 @@ GenParams GenParams::fromVar (const juce::var& v)
     p.taste     = juce::jlimit (0.0f, 1.0f, (float) (double) get ("taste", 0.5));
     p.lowCut    = (bool) get ("lowCut", true);
     p.ducking   = (bool) get ("ducking", true);
+    p.pitch     = juce::jlimit (-12.0f, 12.0f, (float) (double) get ("pitch", 0.0));
+    p.pitchKeepsTempo = (bool) get ("pitchKey", false);
     p.seed      = (juce::uint32) (juce::int64) get ("seed", 1);
     p.drumSeed  = (juce::uint32) (juce::int64) get ("drumSeed", (juce::int64) p.seed * 31 + 7);
 
@@ -492,6 +496,72 @@ namespace
 
     //==========================================================================
     // Offline effects
+
+    /** Pitch shift that keeps the length (KEY mode): resample by the ratio, then WSOLA time-stretch
+        back to the original length. Grains are aligned by cross-correlation so tones stay smooth. */
+    void pitchShiftKeepLength (juce::AudioBuffer<float>& buf, double ratio, double sr)
+    {
+        const int n = buf.getNumSamples(), chs = buf.getNumChannels();
+        if (n < 4096 || std::abs (ratio - 1.0) < 1.0e-4) return;
+
+        // 1. resample: ratio > 1 = higher and shorter
+        const int m = std::max (2, (int) (n / ratio));
+        juce::AudioBuffer<float> y (chs, m);
+        for (int ch = 0; ch < chs; ++ch)
+        {
+            const float* x = buf.getReadPointer (ch);
+            float* d = y.getWritePointer (ch);
+            for (int i = 0; i < m; ++i) d[i] = hermite (x, n, i * ratio);
+        }
+        std::vector<float> mono ((size_t) m);
+        for (int i = 0; i < m; ++i)
+        {
+            float v = 0;
+            for (int ch = 0; ch < chs; ++ch) v += y.getSample (ch, i);
+            mono[(size_t) i] = v;
+        }
+
+        // 2. WSOLA back to n samples
+        const int N = std::max (512, (int) (0.046 * sr)) & ~1;   // grain
+        const int Hs = N / 2;                                    // synthesis hop (Hann, 50 %)
+        const double Ha = Hs / ratio;                            // analysis hop
+        const int delta = (int) (0.009 * sr);                    // search range
+        std::vector<float> win ((size_t) N);
+        for (int i = 0; i < N; ++i) win[(size_t) i] = hann ((float) i / (float) N);
+
+        juce::AudioBuffer<float> out (chs, n + N);
+        out.clear();
+        int prevPos = 0;
+        for (int k = 0; k * Hs < n; ++k)
+        {
+            const int nominal = (int) std::lround (k * Ha);
+            int pos = nominal;
+            if (k > 0)
+            {
+                // the grain that best continues the previous one
+                const int natural = prevPos + Hs;
+                double best = -1.0e30;
+                for (int d = -delta; d <= delta; d += 2)
+                {
+                    const int c = nominal + d;
+                    if (c < 0 || c + N > m || natural + N > m) continue;
+                    double sum = 0;
+                    for (int i = 0; i < N; i += 8) sum += (double) mono[(size_t) (c + i)] * mono[(size_t) (natural + i)];
+                    if (sum > best) { best = sum; pos = c; }
+                }
+            }
+            pos = juce::jlimit (0, std::max (0, m - 1), pos);
+            for (int ch = 0; ch < chs; ++ch)
+            {
+                const float* src = y.getReadPointer (ch);
+                float* dst = out.getWritePointer (ch, k * Hs);
+                for (int i = 0; i < N && pos + i < m; ++i) dst[i] += win[(size_t) i] * src[pos + i];
+            }
+            prevPos = pos;
+        }
+        for (int ch = 0; ch < chs; ++ch) buf.copyFrom (ch, 0, out, ch, 0, n);
+    }
+
     void tapeStop (juce::AudioBuffer<float>& b, int start, int len)
     {
         const int n = b.getNumSamples();
@@ -657,6 +727,14 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
         while (t / a.bpm < 0.71) t *= 2.0;
         bpm = t;
     }
+    // pitch: TAPE speeds the whole thing up or down like a record (only with the sample's own tempo,
+    // a fixed / host tempo has to stay); KEY shifts the pitch and keeps the tempo
+    const double pitchRatio = std::pow (2.0, (double) params.pitch / 12.0);
+    const bool pitchOn = std::abs (params.pitch) > 0.005f;
+    const bool tapePitch = pitchOn && ! params.pitchKeepsTempo && params.bpm <= 0;
+    const bool keyPitch = pitchOn && ! tapePitch;
+    if (tapePitch) bpm *= pitchRatio;
+    r->pitchMode = ! pitchOn ? juce::String() : (tapePitch ? "TAPE" : "KEY");
     r->bpm = bpm;
     const double spb = 60.0 * sr / bpm;
     const double slotLen = spb / 2.0;   // half-beat slots
@@ -1104,6 +1182,10 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
 
     if (shouldExit && shouldExit()) return {};
 
+    if (keyPitch)
+        pitchShiftKeepLength (sample, pitchRatio, sr);
+    if (shouldExit && shouldExit()) return {};
+
     wobble (sample, lab.wobble, sr, frng);
     crush (sample, lab.crush);
 
@@ -1321,6 +1403,8 @@ std::unique_ptr<Render> generate (const Analysis& a, const GenParams& paramsIn, 
             r->chops.applyGain (0, 0, total, 0.5f);
             r->chops.copyFrom (1, 0, r->chops, 0, 0, total);
         }
+        if (keyPitch)
+            pitchShiftKeepLength (r->chops, pitchRatio, sr);
         const float cp = std::max (r->chops.getMagnitude (0, r->chops.getNumSamples()), 1.0e-6f);
         r->chops.applyGain (std::min (4.0f, 0.89f / cp));
     }
